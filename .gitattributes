@@ -1,0 +1,10 @@
+* text=auto
+
+# 容器内由 bash 执行，必须保持 LF，避免 Windows 检出后出现 \r 导致启动失败
+*.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+
+*.py text eol=lf
+*.html text eol=lf
+*.txt text eol=lf

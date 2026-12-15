@@ -1,0 +1,25 @@
+# 运行数据与构建产物（体积大或含凭据，禁止入库）
+asr-web-image.tar
+models/
+data/
+logs/
+venv/
+.venv/
+.uploads/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 日志与临时文件
+*.log
+*.tmp
+*.part
+
+# IDE / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,969 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>视频转文字</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --border: #e3e8ef;
+    --text: #1f2933;
+    --muted: #6b7785;
+    --accent: #2563eb;
+    --accent-soft: #e8f0fe;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --err: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  header {
+    height: 56px;
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  header h1 .ui-ver { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+  .status .user {
+    color: var(--text); font-size: 12.5px; padding-left: 10px;
+    border-left: 1px solid var(--border);
+  }
+  button.logout { font-size: 12.5px; padding: 4px 10px; }
+  .status { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }
+  .dot.on { background: var(--ok); }
+  .dot.off { background: var(--err); }
+
+  .layout {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 20px;
+    display: grid;
+    grid-template-columns: 380px minmax(0, 1fr);
+    gap: 20px;
+    height: calc(100% - 56px);
+  }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; height: auto; }
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+
+  /* 上传区 */
+  .dropzone {
+    border: 2px dashed #c8d2e0;
+    border-radius: 10px;
+    padding: 22px 16px;
+    text-align: center;
+    cursor: pointer;
+    transition: .15s;
+    background: #fbfcfe;
+  }
+  .dropzone:hover, .dropzone.drag {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .dropzone .icon { font-size: 26px; line-height: 1; }
+  .dropzone .t1 { font-weight: 600; margin-top: 6px; }
+  .dropzone .t2 { color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+  /* 任务列表 */
+  .list-wrap { margin-top: 16px; display: flex; flex-direction: column; min-height: 0; }
+  .list-head {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0 4px 10px; color: var(--muted); font-size: 12px;
+  }
+  .jobs { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
+  .job {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    cursor: pointer;
+    transition: .15s;
+    background: #fff;
+  }
+  .job:hover { border-color: #b9c6d8; }
+  .job.active { border-color: var(--accent); background: var(--accent-soft); }
+  .job .row1 { display: flex; align-items: center; gap: 8px; }
+  .job .name {
+    flex: 1; min-width: 0; font-size: 13px; font-weight: 500;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .job .meta { color: var(--muted); font-size: 12px; margin-top: 4px; display: flex; gap: 10px; }
+  .badge {
+    font-size: 11px; padding: 1px 7px; border-radius: 20px; white-space: nowrap;
+    background: #eef2f7; color: var(--muted);
+  }
+  .badge.processing { background: #fef3c7; color: var(--warn); }
+  .badge.done { background: #dcfce7; color: var(--ok); }
+  .badge.error { background: #fee2e2; color: var(--err); }
+  .badge.uploading { background: var(--accent-soft); color: var(--accent); }
+  .bar { height: 3px; background: #edf1f6; border-radius: 3px; margin-top: 8px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+  .bar > i.ok { background: #22c55e; }
+  .bar > i.err { background: var(--err); }
+
+  /* 详情 */
+  .detail { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .detail-head { padding: 16px 20px; border-bottom: 1px solid var(--border); }
+  .detail-head h2 {
+    margin: 0 0 6px; font-size: 15px; font-weight: 600;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .detail-meta { color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 14px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button {
+    font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 7px;
+    border: 1px solid var(--border); background: #fff; color: var(--text); cursor: pointer;
+    transition: .15s;
+  }
+  button:hover { border-color: #b9c6d8; background: #f8fafc; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: #1d4ed8; }
+  button.danger { color: var(--err); }
+  button:disabled { opacity: .5; cursor: default; }
+
+  .timeline {
+    margin: 14px 20px 0; height: 40px; border-radius: 6px; background: #f1f5f9;
+    position: relative; overflow: hidden; flex: none;
+  }
+  .timeline .seg {
+    position: absolute; top: 8px; bottom: 8px; background: #c7d9fb;
+    border-radius: 2px; cursor: pointer; min-width: 2px;
+  }
+  .timeline .seg:hover { background: var(--accent); }
+  .timeline .seg.hl { background: var(--accent); }
+
+  .segments { overflow-y: auto; padding: 14px 20px 24px; }
+  .segment {
+    display: flex; gap: 12px; padding: 8px 10px; border-radius: 7px; cursor: default;
+  }
+  .segment:hover { background: #f8fafc; }
+  .segment.hl { background: var(--accent-soft); }
+  .segment .ts {
+    flex: none; font-family: "SFMono-Regular", Consolas, monospace;
+    font-size: 11.5px; color: var(--accent); padding-top: 2px; min-width: 96px;
+  }
+  .segment .tx { flex: 1; user-select: text; }
+
+  .empty {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    color: var(--muted); gap: 8px; padding: 40px; text-align: center;
+  }
+  .error-box {
+    margin: 16px 20px; padding: 12px 14px; border-radius: 8px;
+    background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 13px;
+    word-break: break-all;
+  }
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+    background: #111827; color: #fff; padding: 9px 16px; border-radius: 8px;
+    font-size: 13px; opacity: 0; pointer-events: none; transition: .25s; z-index: 99;
+  }
+  .toast.show { opacity: .95; }
+  .toast.err { background: #991b1b; }
+
+  /* 删除确认弹窗 */
+  .mask {
+    position: fixed; inset: 0; z-index: 120; display: none;
+    align-items: center; justify-content: center; padding: 20px;
+    background: rgba(15, 23, 42, .45);
+  }
+  .mask.open { display: flex; animation: maskIn .16s ease-out; }
+  .modal {
+    width: 420px; max-width: 100%; background: #fff; border-radius: 12px;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, .28); overflow: hidden;
+    animation: modalIn .18s cubic-bezier(.2, .8, .3, 1);
+  }
+  @keyframes maskIn { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes modalIn {
+    from { opacity: 0; transform: translateY(12px) scale(.97); }
+    to { opacity: 1; transform: none; }
+  }
+  .modal-top { display: flex; gap: 12px; padding: 20px 22px 0; }
+  .modal-icon {
+    flex: none; width: 36px; height: 36px; border-radius: 50%; background: #fee2e2;
+    color: var(--err); font-size: 20px; font-weight: 700; line-height: 1;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .modal h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+  .modal-name {
+    color: var(--muted); font-size: 12.5px; line-height: 1.45;
+    word-break: break-all; max-height: 38px; overflow: hidden;
+  }
+  .modal-body { padding: 14px 22px 0; font-size: 13px; color: #334155; }
+  .modal-body ul { margin: 8px 0 10px; padding-left: 18px; color: var(--muted); font-size: 12.5px; }
+  .modal-body li { margin: 2px 0; }
+  .modal-note { color: var(--err); font-size: 12.5px; }
+  .modal-foot {
+    display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;
+    padding: 14px 22px 18px; background: #fafbfd; border-top: 1px solid var(--border);
+  }
+  button.danger-solid { background: var(--err); border-color: var(--err); color: #fff; }
+  button.danger-solid:hover { background: #b91c1c; border-color: #b91c1c; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>视频转文字 <span class="ui-ver">v2026.12.15-3</span></h1>
+  <div class="status">
+    <span id="dot" class="dot"></span><span id="statusText">连接中…</span>
+    <span class="user" id="userName"></span>
+    <button class="logout" id="btnLogout">退出登录</button>
+  </div>
+</header>
+
+<div class="layout">
+  <aside style="display:flex;flex-direction:column;min-height:0;">
+    <div class="card" style="padding:14px;">
+      <div id="dropzone" class="dropzone">
+        <div class="icon">⬆</div>
+        <div class="t1">点击或拖拽视频到此处</div>
+        <div class="t2" id="limitHint">仅支持视频 / 音频文件（mp4 / mov / mkv / mp3 / wav 等）</div>
+      </div>
+      <input id="fileInput" type="file" accept="video/*,audio/*" multiple class="hidden">
+    </div>
+
+    <div class="list-wrap">
+      <div class="list-head"><span>任务列表</span><span id="jobCount"></span></div>
+      <div id="jobs" class="jobs"></div>
+    </div>
+  </aside>
+
+  <section id="detail" class="card detail"></section>
+</div>
+
+<div id="mask" class="mask">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-top">
+      <div class="modal-icon">!</div>
+      <div style="min-width:0;">
+        <h3 id="modalTitle">删除任务</h3>
+        <div class="modal-name" id="modalName"></div>
+      </div>
+    </div>
+    <div class="modal-body">
+      <span id="modalBodyText">删除后以下内容会立即清理，且无法恢复：</span>
+      <ul id="modalList">
+        <li>上传的原始视频 / 音频文件</li>
+        <li>从中抽取出的音频文件</li>
+        <li>转写结果与字幕数据（在线文本、SRT、TXT）</li>
+      </ul>
+      <div class="modal-note" id="modalNote">如需保留转写内容，请先下载 SRT 或 TXT。</div>
+    </div>
+    <div class="modal-foot">
+      <button id="modalCancel">取消</button>
+      <button class="danger-solid" id="modalOk">删除任务</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const state = {
+  jobs: [],
+  uploads: [],
+  selectedId: null,
+  detail: null,
+  detailKey: '',
+  listKey: '',
+  chunkSize: 8 * 1024 * 1024,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function fmtDuration(ms) {
+  if (!ms && ms !== 0) return '-';
+  const t = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${m}:${String(s).padStart(2, '0')}`;
+}
+function fmtTime(ms) {
+  const t = Math.max(0, Math.round(ms));
+  const h = Math.floor(t / 3600000);
+  const m = Math.floor((t % 3600000) / 60000);
+  const s = Math.floor((t % 60000) / 1000);
+  const cs = t % 1000;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(3, '0')}`;
+}
+function fmtSize(bytes) {
+  if (!bytes && bytes !== 0) return '';
+  const mb = bytes / 1024 / 1024;
+  return mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : mb.toFixed(1) + ' MB';
+}
+function statusLabel(s) {
+  return { queued: '排队中', processing: '处理中', done: '已完成', error: '失败', canceled: '已取消', uploading: '上传中' }[s] || s;
+}
+function badgeClass(s) {
+  if (s === 'done') return 'done';
+  if (s === 'error') return 'error';
+  if (s === 'processing' || s === 'queued') return 'processing';
+  if (s === 'uploading') return 'uploading';
+  return '';
+}
+
+function toast(msg, isErr) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (isErr ? ' err' : '');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+/* ---------- 删除确认弹窗 ---------- */
+let _modalResolve = null;
+
+function askDelete(job, opts) {
+  const upload = !!(opts && opts.upload);
+  const items = upload
+    ? ['已上传的分片数据', '该文件的断点续传记录']
+    : ['上传的原始视频 / 音频文件', '从中抽取出的音频文件', '转写结果与字幕数据（在线文本、SRT、TXT）'];
+  $('modalTitle').textContent = upload ? '删除这个上传' : '删除任务';
+  $('modalName').textContent = job.filename || '该任务';
+  $('modalBodyText').textContent = upload ? '删除后以下内容会被丢弃：' : '删除后以下内容会立即清理，且无法恢复：';
+  $('modalList').innerHTML = items.map((t) => `<li>${escapeHtml(t)}</li>`).join('');
+  $('modalNote').textContent = upload ? '删除后需要重新上传该文件。' : '如需保留转写内容，请先下载 SRT 或 TXT。';
+  $('modalOk').textContent = upload ? '删除上传' : '删除任务';
+  return new Promise((resolve) => {
+    _modalResolve = resolve;
+    $('mask').classList.add('open');
+    $('modalCancel').focus();
+  });
+}
+
+function closeModal(ok) {
+  $('mask').classList.remove('open');
+  const resolve = _modalResolve;
+  _modalResolve = null;
+  if (resolve) resolve(ok);
+}
+
+$('modalOk').onclick = () => closeModal(true);
+$('modalCancel').onclick = () => closeModal(false);
+$('mask').addEventListener('click', (e) => { if (e.target.id === 'mask') closeModal(false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('mask').classList.contains('open')) closeModal(false);
+});
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (r.status === 401) {
+    window.location.replace('/login');
+    const err = new Error('未登录或会话已过期');
+    err.status = 401;
+    throw err;
+  }
+  if (!r.ok) {
+    let detail = r.statusText;
+    let offset = null;
+    try {
+      const j = await r.json();
+      if (j.detail && typeof j.detail === 'object') {
+        detail = j.detail.message || detail;
+        offset = j.detail.offset;
+      } else if (j.detail) {
+        detail = j.detail;
+      }
+    } catch (e) {}
+    const err = new Error(detail);
+    err.status = r.status;
+    err.offset = offset;
+    throw err;
+  }
+  return r.json();
+}
+
+/* ---------- 上传 ---------- */
+const dz = $('dropzone');
+const fileInput = $('fileInput');
+dz.addEventListener('click', () => fileInput.click());
+dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+dz.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dz.classList.remove('drag');
+  [...e.dataTransfer.files].forEach(startUpload);
+});
+fileInput.addEventListener('change', () => {
+  [...fileInput.files].forEach(startUpload);
+  fileInput.value = '';
+});
+
+/* ---------- 分片上传（断点续传） ---------- */
+const UPLOAD_SESSION_KEY = 'asr-upload-sessions';
+const MEDIA_EXTS = [
+  'mp4', 'mov', 'mkv', 'avi', 'flv', 'wmv', 'webm', 'm4v', 'mpg', 'mpeg',
+  'ts', '3gp', 'mts', 'rmvb',
+  'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma', 'amr', 'aiff', 'aif', 'ac3',
+];
+
+function fileExt(name) {
+  const i = String(name || '').lastIndexOf('.');
+  return i >= 0 ? String(name).slice(i + 1).toLowerCase() : '';
+}
+
+function isMediaFile(file) {
+  return MEDIA_EXTS.includes(fileExt(file.name));
+}
+
+function loadSessions() {
+  try { return JSON.parse(localStorage.getItem(UPLOAD_SESSION_KEY) || '{}'); } catch (e) { return {}; }
+}
+function saveSessions(map) {
+  try { localStorage.setItem(UPLOAD_SESSION_KEY, JSON.stringify(map)); } catch (e) {}
+}
+function fileKey(file) { return `${file.name}|${file.size}|${file.lastModified}`; }
+function rememberUpload(key, id) {
+  const map = loadSessions();
+  map[key] = id;
+  saveSessions(map);
+}
+function forgetUpload(key) {
+  const map = loadSessions();
+  delete map[key];
+  saveSessions(map);
+}
+
+async function putChunk(uploadId, offset, blob, signal, tries = 4) {
+  for (let i = 0; ; i += 1) {
+    try {
+      return await api(`/api/uploads/${uploadId}?offset=${offset}`, { method: 'PUT', body: blob, signal });
+    } catch (e) {
+      if (e.name === 'AbortError' || e.status === 409 || i >= tries - 1) throw e;
+      await new Promise((r) => setTimeout(r, 800 * (i + 1)));
+    }
+  }
+}
+
+async function startUpload(file) {
+  if (!isMediaFile(file)) {
+    toast('不是视频或音频文件，已阻止上传：' + file.name, true);
+    return;
+  }
+  const temp = {
+    id: 'up-' + Date.now() + '-' + Math.random().toString(16).slice(2),
+    filename: file.name,
+    size: file.size,
+    status: 'uploading',
+    progress: 0,
+    message: '准备上传',
+    uploadId: null,
+    canceled: false,
+    controller: new AbortController(),
+  };
+  state.uploads.unshift(temp);
+  renderJobs();
+  if (!state.selectedId) selectUpload(temp.id);
+
+  const key = fileKey(file);
+  try {
+    let uploadId = loadSessions()[key];
+    let offset = 0;
+    if (uploadId) {
+      try {
+        const info = await api('/api/uploads/' + uploadId);
+        if (info.size === file.size) {
+          offset = info.offset;
+          temp.message = offset > 0 ? '断点续传' : '上传中';
+        } else {
+          uploadId = null;
+        }
+      } catch (e) {
+        uploadId = null;
+      }
+    }
+    if (!uploadId) {
+      const info = await api('/api/uploads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name, size: file.size }),
+        signal: temp.controller.signal,
+      });
+      uploadId = info.id;
+      rememberUpload(key, uploadId);
+    }
+    temp.uploadId = uploadId;
+
+    while (offset < file.size) {
+      if (temp.canceled) return;
+      const end = Math.min(offset + state.chunkSize, file.size);
+      let res;
+      try {
+        res = await putChunk(uploadId, offset, file.slice(offset, end), temp.controller.signal);
+      } catch (e) {
+        if (e.status === 409 && e.offset != null) { offset = e.offset; continue; }
+        throw e;
+      }
+      offset = res.offset;
+      temp.progress = Math.min(100, Math.round(offset / file.size * 100));
+      temp.message = `上传中 ${fmtSize(offset)} / ${fmtSize(file.size)}`;
+      renderJobs();
+      if (state.selectedId === temp.id) renderDetail();
+    }
+
+    temp.message = '提交转写…';
+    renderJobs();
+    if (state.selectedId === temp.id) renderDetail();
+    const job = await api(`/api/uploads/${uploadId}/complete`, { method: 'POST' });
+    forgetUpload(key);
+    state.uploads = state.uploads.filter((u) => u.id !== temp.id);
+    toast('已提交，排队转写');
+    await refresh();
+    if (job.job_id) selectJob(job.job_id);
+  } catch (e) {
+    if (temp.canceled) return;
+    temp.status = 'error';
+    temp.message = '上传失败：' + e.message;
+    renderJobs();
+    if (state.selectedId === temp.id) renderDetail();
+    toast('上传失败：' + e.message, true);
+  }
+}
+
+/* ---------- 上传中任务：可选中、可删除 ---------- */
+async function cancelUpload(up) {
+  up.canceled = true;
+  try { up.controller.abort(); } catch (e) {}
+  if (up.uploadId) {
+    for (let i = 0; i < 3; i += 1) {
+      try {
+        await api('/api/uploads/' + up.uploadId, { method: 'DELETE' });
+        break;
+      } catch (e) {
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+  }
+  state.uploads = state.uploads.filter((u) => u.id !== up.id);
+  if (state.selectedId === up.id) {
+    state.selectedId = null;
+    state.detail = null;
+  }
+  renderJobs();
+  renderDetail();
+  toast('已删除上传任务');
+}
+
+/* ---------- 列表渲染（增量更新，避免上传/轮询时节点重建导致闪烁和点击丢失） ---------- */
+function jobNode(job) {
+  const el = document.createElement('div');
+  el.className = 'job';
+  el.dataset.id = job.id;
+  el.onclick = () => selectJob(job.id);
+  el.innerHTML = `
+    <div class="row1">
+      <span class="name"></span>
+      <span class="badge"></span>
+    </div>
+    <div class="meta"><span class="size"></span><span class="msg"></span></div>
+    <div class="bar"><i></i></div>`;
+  return el;
+}
+
+function paintJob(el, job) {
+  el.classList.toggle('active', job.id === state.selectedId);
+  const name = el.querySelector('.name');
+  name.textContent = job.filename;
+  name.title = job.filename;
+  const badge = el.querySelector('.badge');
+  const badgeCls = badgeClass(job.status);
+  badge.className = badgeCls ? 'badge ' + badgeCls : 'badge';
+  badge.textContent = statusLabel(job.status);
+  el.querySelector('.size').textContent = fmtSize(job.size);
+  el.querySelector('.msg').textContent = job.status === 'uploading'
+    ? (job.progress || 0) + '%'
+    : (job.message || '');
+  const progress = job.status === 'done' || job.status === 'error' || job.status === 'canceled'
+    ? 100 : (job.progress || 0);
+  const bar = el.querySelector('.bar > i');
+  bar.style.width = progress + '%';
+  bar.className = job.status === 'done' ? 'ok' : job.status === 'error' ? 'err' : '';
+}
+
+function renderJobs() {
+  const box = $('jobs');
+  const all = [...state.uploads, ...state.jobs];
+  $('jobCount').textContent = all.length ? all.length + ' 个' : '';
+  if (!all.length) {
+    box.innerHTML = '<div class="placeholder" style="color:#98a2b3;font-size:13px;padding:12px 4px;">还没有任务，先上传一个视频</div>';
+    return;
+  }
+  const placeholder = box.querySelector('.placeholder');
+  if (placeholder) placeholder.remove();
+
+  const known = new Map();
+  [...box.children].forEach((el) => { if (el.dataset.id) known.set(el.dataset.id, el); });
+
+  let ref = box.firstElementChild;
+  all.forEach((job) => {
+    let el = known.get(job.id);
+    if (!el) {
+      el = jobNode(job);
+      known.set(job.id, el);
+    }
+    paintJob(el, job);
+    if (el === ref) {
+      ref = ref.nextElementSibling;
+    } else {
+      box.insertBefore(el, ref);
+    }
+  });
+
+  const wanted = new Set(all.map((j) => j.id));
+  [...box.children].forEach((el) => {
+    if (el.dataset.id && !wanted.has(el.dataset.id)) el.remove();
+  });
+}
+
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+/* ---------- 详情 ---------- */
+async function selectJob(id) {
+  if (id.startsWith('up-')) {
+    selectUpload(id);
+    return;
+  }
+  if (state.selectedId === id) return;
+  state.selectedId = id;
+  state.detail = null;
+  state.detailKey = '';
+  renderJobs();
+  renderDetail();
+  await loadDetail(id);
+}
+
+function selectUpload(id) {
+  state.selectedId = id;
+  state.detail = null;
+  state.detailKey = '';
+  renderJobs();
+  renderDetail();
+}
+
+async function loadDetail(id) {
+  try {
+    const job = await api('/api/jobs/' + id);
+    if (state.selectedId !== id) return;
+    state.detail = job;
+    state.detailKey = jobSignature(job);
+    renderDetail();
+  } catch (e) {
+    if (state.selectedId === id) {
+      state.detail = { id, filename: '', status: 'error', error: e.message };
+      renderDetail();
+    }
+  }
+}
+
+function uploadProgressPaint(up) {
+  const pct = up.progress || 0;
+  const pctEl = $('upPercent');
+  if (pctEl) pctEl.textContent = '进度：' + pct + '%';
+  const bar = $('upBar');
+  if (bar) bar.style.width = pct + '%';
+  const msg = $('upMsg');
+  if (msg) msg.textContent = up.message || '上传中';
+}
+
+function paintDetailProgress(job) {
+  const bar = $('jobProgressBar');
+  if (bar) bar.style.width = (job.progress || 0) + '%';
+  const text = $('jobProgressText');
+  if (text) text.textContent = (job.message || '处理中') + '（' + (job.progress || 0) + '%）';
+}
+
+function jobSignature(job) {
+  return [job.id, job.status, job.has_result ? 1 : 0, job.files_deleted ? 1 : 0, job.error || ''].join('|');
+}
+
+function renderDetail() {
+  const box = $('detail');
+  const up = state.uploads.find((u) => u.id === state.selectedId);
+  if (up) {
+    const failed = up.status === 'error';
+    const view = failed ? 'upload-error' : 'upload';
+    if (box.dataset.view === view && box.dataset.id === up.id) {
+      uploadProgressPaint(up);
+      return;
+    }
+    box.dataset.view = view;
+    box.dataset.id = up.id;
+    box.dataset.sig = '';
+    box.innerHTML = `
+      <div class="detail-head">
+        <h2 title="${escapeHtml(up.filename)}">${escapeHtml(up.filename)}</h2>
+        <div class="detail-meta">
+          <span>状态：${failed ? '上传失败' : '上传中'}</span>
+          <span>大小：${fmtSize(up.size)}</span>
+          <span id="upPercent">进度：${up.progress || 0}%</span>
+        </div>
+        <div class="toolbar">
+          <button class="danger" id="btnCancelUpload">删除任务</button>
+        </div>
+      </div>
+      ${failed
+        ? `<div class="error-box">${escapeHtml(up.message || '上传失败')}</div>`
+        : `<div class="empty">
+             <div style="width:260px;"><div class="bar" style="height:6px;"><i id="upBar" style="width:${up.progress || 0}%"></i></div></div>
+             <div id="upMsg">${escapeHtml(up.message || '上传中')}</div>
+             <div style="font-size:12px;">删除任务会中断上传并丢弃已上传的数据</div>
+           </div>`}`;
+    const cancelBtn = $('btnCancelUpload');
+    if (cancelBtn) cancelBtn.onclick = async () => {
+      if (!await askDelete(up, { upload: true })) return;
+      cancelUpload(up);
+    };
+    return;
+  }
+
+  const job = state.detail;
+  if (!job) {
+    box.dataset.view = 'empty';
+    box.dataset.id = '';
+    box.dataset.sig = '';
+    box.innerHTML = `
+      <div class="empty">
+        <div style="font-size:34px;">🎬</div>
+        <div style="font-weight:600;color:#475569;">上传视频后在这里查看字幕</div>
+        <div style="font-size:13px;">转写完成后可在线查看分句与时间轴，并导出 SRT / TXT</div>
+      </div>`;
+    return;
+  }
+
+  const sig = jobSignature(job);
+  if (box.dataset.view === 'job' && box.dataset.id === job.id && box.dataset.sig === sig) {
+    paintDetailProgress(job);
+    return;
+  }
+  box.dataset.view = 'job';
+  box.dataset.id = job.id;
+  box.dataset.sig = sig;
+
+  const result = job.result;
+  const head = `
+    <div class="detail-head">
+      <h2 title="${escapeHtml(job.filename)}">${escapeHtml(job.filename)}</h2>
+      <div class="detail-meta">
+        <span>状态：${statusLabel(job.status)}</span>
+        ${result ? `<span>时长：${fmtDuration(result.duration_ms)}</span>` : ''}
+        ${result ? `<span>分句：${result.sentences.length}</span>` : ''}
+        ${result ? `<span>字数：${result.char_count}</span>` : ''}
+        ${job.elapsed_ms ? `<span>耗时：${(job.elapsed_ms / 1000).toFixed(1)}s</span>` : ''}
+        ${result && result.rtf != null ? `<span>RTF：${result.rtf}</span>` : ''}
+        ${job.files_deleted ? '<span style="color:var(--warn);">源文件已清理</span>' : ''}
+      </div>
+      <div class="toolbar">
+        <button class="primary" id="btnRetry" ${(job.status === 'error' || job.status === 'canceled') && !job.files_deleted ? '' : 'disabled hidden'}>重试</button>
+        <button id="btnSrt" ${result ? '' : 'disabled'}>下载 SRT</button>
+        <button id="btnTxt" ${result ? '' : 'disabled'}>下载 TXT</button>
+        <button id="btnCopy" ${result ? '' : 'disabled'}>复制全文</button>
+        <button class="danger" id="btnDel">删除任务</button>
+      </div>
+    </div>`;
+
+  if (job.status === 'error') {
+    const hint = job.files_deleted
+      ? '源文件已按保留策略清理，无法重试；如需重新转写请重新上传。'
+      : '源文件已保留，可直接点「重试」重新转写。';
+    box.innerHTML = head + `<div class="error-box">转写失败：${escapeHtml(job.error || '未知错误')}
+      <div style="margin-top:6px;color:#7f1d1d;">${hint}</div></div>`;
+    bindDetailButtons(job);
+    return;
+  }
+
+  if (!result) {
+    box.innerHTML = head + `
+      <div class="empty">
+        <div style="width:180px;"><div class="bar" style="height:6px;background:#eef2f7;">
+          <i id="jobProgressBar" style="width:${job.progress || 0}%;"></i></div></div>
+        <div id="jobProgressText">${escapeHtml(job.message || '处理中')}（${job.progress || 0}%）</div>
+      </div>`;
+    bindDetailButtons(job);
+    return;
+  }
+
+  const duration = Math.max(result.duration_ms, 1);
+  const segs = result.sentences.map((s, i) => {
+    const left = (s.start_ms / duration) * 100;
+    const width = Math.max(((s.end_ms - s.start_ms) / duration) * 100, 0.3);
+    return `<div class="seg" data-i="${i}" title="${fmtTime(s.start_ms)} ${escapeHtml(s.text)}"
+      style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%"></div>`;
+  }).join('');
+
+  const rows = result.sentences.map((s, i) => `
+    <div class="segment" id="seg-${i}">
+      <div class="ts">${fmtTime(s.start_ms)}</div>
+      <div class="tx">${escapeHtml(s.text)}</div>
+    </div>`).join('');
+
+  box.innerHTML = head + `
+    <div class="timeline" id="timeline">${segs}</div>
+    <div class="segments" id="segments">${rows}</div>`;
+
+  bindDetailButtons(job);
+
+  box.querySelectorAll('.timeline .seg').forEach((el) => {
+    el.onclick = () => {
+      const i = el.dataset.i;
+      box.querySelectorAll('.timeline .seg.hl').forEach((x) => x.classList.remove('hl'));
+      box.querySelectorAll('.segment.hl').forEach((x) => x.classList.remove('hl'));
+      el.classList.add('hl');
+      const row = document.getElementById('seg-' + i);
+      if (row) {
+        row.classList.add('hl');
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    };
+  });
+}
+
+function bindDetailButtons(job) {
+  const srt = $('btnSrt'), txt = $('btnTxt'), copy = $('btnCopy'), del = $('btnDel'), retry = $('btnRetry');
+  if (retry) retry.onclick = async () => {
+    retry.disabled = true;
+    try {
+      await api(`/api/jobs/${job.id}/retry`, { method: 'POST' });
+      toast('已重新排队');
+      state.detailKey = '';
+      await refresh();
+      await loadDetail(job.id);
+    } catch (e) {
+      retry.disabled = false;
+      toast(e.message, true);
+    }
+  };
+  if (srt) srt.onclick = () => { window.location.href = `/api/jobs/${job.id}/srt`; };
+  if (txt) txt.onclick = () => { window.location.href = `/api/jobs/${job.id}/txt`; };
+  if (copy) copy.onclick = async () => {
+    const text = job.result ? job.result.text : '';
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已复制全文');
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove();
+      toast('已复制全文');
+    }
+  };
+  if (del) del.onclick = async () => {
+    if (!await askDelete(job)) return;
+    del.disabled = true;
+    try {
+      await api('/api/jobs/' + job.id, { method: 'DELETE' });
+      state.selectedId = null; state.detail = null; state.detailKey = '';
+      await refresh(); renderJobs(); renderDetail();
+      toast('已删除任务，相关文件已清理');
+    } catch (e) {
+      del.disabled = false;
+      toast(e.message, true);
+    }
+  };
+}
+
+/* ---------- 轮询 ---------- */
+async function refresh() {
+  try {
+    const data = await api('/api/jobs');
+    const jobs = data.jobs || [];
+    const key = jobs.map((j) => [j.id, j.status, j.progress, j.updated_at, j.message].join('|')).join(',');
+    state.jobs = jobs;
+    if (key !== state.listKey) {
+      state.listKey = key;
+      renderJobs();
+      if (!state.selectedId && jobs.length) selectJob(jobs[0].id);
+    }
+    if (state.selectedId && !state.selectedId.startsWith('up-')) {
+      const cur = jobs.find((j) => j.id === state.selectedId);
+      if (!cur) {
+        state.selectedId = null; state.detail = null; renderDetail();
+      } else {
+        const sig = jobSignature(cur);
+        if (state.detailKey !== sig) {
+          await loadDetail(cur.id);
+        } else if (state.detail && state.detail.status === 'processing') {
+          // 只有进度变化时不再请求详情、不重建 DOM，仅更新进度条
+          state.detail.progress = cur.progress;
+          state.detail.message = cur.message;
+          paintDetailProgress(state.detail);
+        }
+      }
+    }
+  } catch (e) {
+    /* 单次轮询失败不打断界面 */
+  }
+}
+
+async function refreshHealth() {
+  try {
+    const h = await api('/api/health/detail');
+    const on = h.funasr === 'up';
+    $('dot').className = 'dot ' + (on ? 'on' : 'off');
+    $('statusText').textContent = on ? '识别服务正常' : '识别服务未就绪';
+    if (h.upload_chunk_mb > 0) state.chunkSize = h.upload_chunk_mb * 1024 * 1024;
+    if (h.max_upload_mb > 0) {
+      $('limitHint').textContent = `仅支持视频 / 音频文件（mp4 / mov / mkv / mp3 / wav 等），单个文件上限 ${h.max_upload_mb} MB`;
+    } else {
+      $('limitHint').textContent = '仅支持视频 / 音频文件（mp4 / mov / mkv / mp3 / wav 等），不限文件大小';
+    }
+  } catch (e) {
+    $('dot').className = 'dot off';
+    $('statusText').textContent = '服务不可用';
+  }
+}
+
+async function initSession() {
+  try {
+    const s = await api('/api/session');
+    $('userName').textContent = s.username || '';
+  } catch (e) {
+    /* 401 时 api() 已经跳转到登录页 */
+  }
+}
+
+$('btnLogout').onclick = async () => {
+  $('btnLogout').disabled = true;
+  try {
+    await api('/api/logout', { method: 'POST' });
+  } catch (e) {
+    /* 会话可能早已失效，直接回登录页 */
+  }
+  window.location.replace('/login');
+};
+
+initSession();
+refresh();
+refreshHealth();
+setInterval(refresh, 1500);
+setInterval(refreshHealth, 5000);
+</script>
+</body>
+</html>

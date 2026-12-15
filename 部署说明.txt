@@ -1,0 +1,241 @@
+视频转文字服务 部署说明
+=================================
+
+一、交付物
+---------
+  asr-web-image.tar    镜像包（约 1.2GB 未压缩归档，docker load 后占约 5.3GB）
+  models/              模型目录（约 1.4GB：融合 ASR + VAD + Python 标点）
+  deploy.sh            一键启动脚本
+  部署说明.txt         本文件
+
+  如需在目标机重新构建，还需一并带上：build_offline.sh、Dockerfile、
+  start.sh、punc_server.py、app/（deploy.sh 部署已加载镜像时不需要这些）。
+
+  logs/ 由 deploy.sh 自动创建并挂载到容器 /var/log/asr-web，
+  存放按天归档的错误日志（年/年-月/年-月-日.log），无需预先准备。
+
+  data/ 由 deploy.sh 自动创建并挂载到容器 /data，存放运行数据（不要手动删）：
+    data/uploads/<任务ID>/<原文件名>   上传的源文件（名字过长会截断）
+    data/work/<任务ID>/audio.wav       转写用中间音频（任务结束即删）
+    data/tmp/uploads/                  未完成的分片上传会话
+    data/jobs.db                     任务记录与字幕（SQLite，另有 -wal/-shm 临时文件）
+    data/auth.json                   登录凭据（只有盐和 PBKDF2 哈希，无明文密码）
+    data/auth.db                     登录会话库（退出/改密即失效）
+  data 目录就是全部业务数据，备份/迁移只需拷这一个目录。
+
+  models 目录必须与 deploy.sh 放在同一层，deploy.sh 会把它挂载到容器内。
+
+  如目标机尚未安装 docker，另需准备官方离线二进制包 docker-19.03.x.tgz
+  （或与目标机架构/内核匹配的其他版本）。
+
+二、目标机要求
+---------
+  系统   : Ubuntu 18.04/20.04 x86_64（其他发行版同样适用，只要内核支持 docker）
+  内存   : 建议 >= 4GB（实测常驻约 2.3-2.6GB：ASR + Python 标点 + Web）
+  磁盘   : 镜像约 5.3GB + 模型 1.4GB + data 运行数据；源文件保留 30 天，
+           按日上传量估算：每天 7GB 约需 210GB。目标机可用 134GB，建议把
+           RETENTION_DAYS 调到 15 左右，或降低日上传量，并保留 20GB 水位
+  网络   : 无需外网；模型随交付包提供，运行期零下载
+  CPU    : 需要支持 AVX2（Python 标点基于 torch）
+  docker : >= 19.03；目标机现为 20.10.22，已验证可正常加载本镜像
+
+三、安装 docker（目标机已装 20.10.22，可跳过本节）
+---------
+  先确认 docker 可用：sudo docker info
+  若未安装，使用离线二进制：
+  tar xzvf docker-19.03.x.tgz
+  sudo cp docker/* /usr/bin/
+  sudo dockerd > /var/log/dockerd.log 2>&1 &
+  sudo docker info
+
+  如需开机自启，请把 dockerd 写入 systemd 服务。
+
+四、启动
+---------
+  chmod +x deploy.sh     # 若脚本从 Windows 拷入，可能丢失执行权限
+  sudo ./deploy.sh
+
+  脚本会自动 load 镜像、启动容器并等到服务就绪。
+  浏览器访问 : http://<内网IP>:8000
+  首次部署时脚本会自动生成登录账号（admin）与一个随机强密码并在终端打印一次，
+  请记录保存；忘记或需要更换时用下面的改密码命令重置。
+
+  登录说明：
+    - 未登录访问任何页面都会被跳转到 /login，接口返回 401，
+      退出登录后按“返回”或直接输入登录后的地址也无法看到内容（服务端会话已销毁）；
+    - 密码只存 PBKDF2 哈希（data/auth.json），页面上没有任何修改入口；
+    - 登录会话默认 8 小时无操作自动过期（AUTH_IDLE_HOURS 可调）；
+    - 同一 IP 连续输错 5 次会锁定 5 分钟。
+
+  关于"只能本机访问"：
+    容器发布的是 0.0.0.0:8000，uvicorn 也监听 0.0.0.0，服务本身不限制来源；
+    其他电脑访问不了通常是宿主机防火墙未放行，执行：
+      sudo ufw allow 8000/tcp        # 使用 ufw 时
+      # 或按实际防火墙放行 TCP 8000
+    如果你的测试环境是 Windows + WSL2，Windows 只会把 localhost 转发进 WSL，
+    局域网 IP 访问不到属于 WSL 的网络限制，需要在 Windows 上加端口转发，或直接部署到目标机。
+
+  自定义端口：PORT=9000 sudo -E ./deploy.sh
+
+五、日常运维
+---------
+  查看日志   : sudo docker logs -f asr-web
+  错误日志   : 宿主机 ./logs/<年>/<年>-<月>/<年>-<月>-<日>.log
+               （容器内路径 /var/log/asr-web，一天一个文件，只记当天错误）
+               例如 ./logs/2026/2026-12/2026-12-14.log
+  数据目录   : 宿主机 ./data（容器内 /data），备份直接拷这个目录
+  修改密码   : sudo docker exec -it asr-web /opt/venv/bin/python -m app.auth set-password
+               交互输入新密码两次，需满足强度要求；改完所有已登录会话立即失效
+  查看账号   : sudo docker exec asr-web /opt/venv/bin/python -m app.auth show
+  凭据文件   : ./data/auth.json（只存盐和哈希）
+               删除该文件后仅重启容器不会重建密码，登录会提示未设置；
+               需要重新生成时再执行一次 ./deploy.sh（或直接用 set-password 设置）
+  清理记录   : sudo docker logs asr-web | grep cleanup
+               每天 CLEANUP_AT（默认 03:30）执行一次到期清理与磁盘水位检查
+  停止服务   : sudo docker stop asr-web
+  启动服务   : sudo docker start asr-web
+  重启服务   : sudo docker restart asr-web
+  健康检查   : sudo docker exec asr-web curl -s http://127.0.0.1:8000/api/health
+               未登录只返回 {"status":"ok"}（异常时为 degraded），供容器健康检查使用；
+               登录后页面会调用 /api/health/detail，返回 funasr/punc 状态、
+               running_jobs、max_upload_mb、upload_chunk_mb、retention_days、disk_free_gb
+  容器自带健康检查，异常时 docker ps 会显示 (unhealthy)
+
+  错误日志说明：
+    - 目录结构 年/年-月/年-月-日.log，按自然日切换，跨年跨月自动新建目录；
+    - 只记录错误级事件：任务失败（含堆栈）、识别进程崩溃与降级重试、
+      片段占位符、标点服务自身的加载/处理异常、Web 未捕获异常、ASR 与标点进程的重启；
+      标点服务连不上时客户端会静默降级为按停顿补标点，这条降级本身不写错误日志；
+    - 容器日志驱动已限制为单文件 50MB、最多 3 个（docker logs 不会无限增长）；
+    - 日志随容器删除不会丢（在宿主机 ./logs 下），需要清理时按目录直接删旧文件即可。
+
+六、可调环境变量
+---------
+  启动时用 -e 传入，例如（注意 data 与 logs 两个挂载不能省，否则删容器会丢任务）：
+  sudo docker run -d --name asr-web --restart=always -p 8000:8000 \
+    -v "$(pwd)/models:/workspace/models:ro" \
+    -v "$(pwd)/data:/data" \
+    -v "$(pwd)/logs:/var/log/asr-web" \
+    --log-opt max-size=50m --log-opt max-file=3 \
+    -e MAX_UPLOAD_MB=8192 \
+    -e ASR_DECODER_THREADS=4 \
+    asr-web:latest
+
+  用 deploy.sh 启动时，先在宿主机 export 同名变量即可透传：
+  MAX_UPLOAD_MB=8192 PORT=8000 sudo -E ./deploy.sh
+
+  MAX_UPLOAD_MB        单个文件上传上限，默认 8192；设为 0 表示不限制
+  UPLOAD_CHUNK_MB      前端分片大小（MB），默认 8；网络不稳可调小
+  UPLOAD_IDLE_HOURS    未完成上传会话保留时长，默认 24 小时
+  UPLOAD_RESERVE_MB    上传时至少保留的空闲磁盘（MB），默认 2048
+  RETENTION_DAYS       源文件保留天数，默认 30；到期只删源文件与 wav，字幕保留
+  DISK_WATERMARK_GB    磁盘水位（GB），默认 20；低于该值时最旧优先清理源文件
+  CLEANUP_AT           每天清理时刻（24 小时制 HH:MM），默认 03:30
+  AUTH_IDLE_HOURS      登录会话空闲过期小时数，默认 8
+  DATA_DIR             数据目录，默认 /data（由 deploy.sh 挂载到宿主机 ./data）
+  MAX_CONCURRENCY      同时转写任务数，默认 1（需与 ASR_MODEL_THREADS 匹配）
+  ASR_MODEL_THREADS    模型实例数，默认 1；内存充足且并发高时再调大
+  ASR_DECODER_THREADS  解码线程数，默认 4
+  PUNC_THREADS         标点模型线程数，默认 2
+  ASR_CHUNK_SECONDS    单次送入识别的音频时长，默认 120 秒；更长的音频自动切片
+  CHUNK_PAD_SECONDS    每片前后补的静音秒数，默认 0.5
+  CHUNK_SPLIT_DEPTH    识别崩溃后切半重试层数，默认 1
+  QUIET_RMS_THRESHOLD  低音量判定阈值，默认 600；低于该值的窗口会降噪后再识别
+  FUNASR_RECOVER_TIMEOUT  识别进程崩溃后等待恢复的时间，默认 180 秒
+  SENTENCE_GAP_MS      断句静音阈值，默认 1200 毫秒
+  SENTENCE_MAX_CHARS   单句最大字数，默认 40
+  MODEL_DIR            融合 ASR 模型目录，默认带逐字时间戳
+  VAD_DIR              VAD 模型目录
+  PUNC_MODEL_DIR       Python 标点模型目录，默认 /workspace/models/punc_pt
+
+七、常见问题
+---------
+  1) 页面能打开但顶部显示“识别服务未就绪”
+     funasr 仍在加载模型（约 30-60 秒），稍等再看；
+     若持续不恢复，docker logs asr-web 查看是否有模型加载报错。
+
+  2) 端口被占用
+     换端口启动：PORT=9000 sudo -E ./deploy.sh
+     或 -p 9000:8000 手动 docker run。
+
+  3) 上传大文件失败 / 如何调整大小限制
+     默认单文件上限 8192MB（8GB），页面上会显示当前上限。
+     调整：启动时加 -e MAX_UPLOAD_MB=10240，或 deploy.sh 前 export MAX_UPLOAD_MB=10240；
+     设为 0 表示不限制。
+
+     上传采用 8MB 分片、边收边写，整文件只落盘一份（旧的 multipart 方式会先写临时文件
+     再复制，8GB 文件峰值占 16GB 磁盘，现已去掉）；创建上传会话时会按声明的文件大小
+     预检磁盘空间，低于 UPLOAD_RESERVE_MB（默认 2GB）预留量会直接返回 507；
+     写入过程中每个分片还会再检查一次，磁盘在传输期间被占满仍可能中途返回 507。
+     网络中断后重新选择同一个文件，会从断点继续（页面显示“断点续传”），不用从头重传；
+     未完成的上传会话超过 UPLOAD_IDLE_HOURS（默认 24 小时）自动清理。
+
+  4) 提示“该文件不包含音频轨道”/“不支持的文件类型”
+     上传阶段只接受视频与音频文件：视频自动抽音轨后识别，音频（mp3 / wav / m4a 等）
+     直接转写；其他类型（文档、图片、压缩包等）在页面上就会被拦下并提示，
+     后端也会返回 415，不会产生任务。
+     “该文件不包含音频轨道”表示视频本身没有音轨或音轨编码异常，可用 ffmpeg 先转一遍。
+
+  5) 内网是否需要证书/域名
+     不需要。浏览器走 HTTP 直连内网 IP，不涉及 TLS。
+     funasr 在容器内监听 0.0.0.0:10095，但没有发布到宿主机，外部访问不到；
+     标点服务只监听容器内 127.0.0.1:10097，同样不对外。
+
+  6) 转写中途失败、页面显示“识别服务未就绪”
+     funasr C++ 运行时 0.4.7 在解析识别结果时间戳时有一处缺陷：时间戳列表为空时
+     size_t 下溢，导致访问空指针并触发 SIGSEGV（表现为识别进程意外退出，dmesg 里
+     能看到 libfunasr.so 的 segfault）。上游 main 分支已修复同一处代码。
+     本镜像在构建时会自动给 runtime/onnxruntime/src/funasrruntime.cpp 打同样的边界
+     补丁并重编 libfunasr.so，该崩溃已消除（同一段音频在补丁前后做过对比验证）。
+     作为兜底，识别进程仍保留守护与降级重试：
+       进程意外退出 → 自动拉起（约 10 秒）→ 该片降噪重试 → 静音化重试
+       → 切半重试 → 最后用占位符「〔该段音频无法识别〕」占位，任务不会失败。
+     页面状态会自动恢复为「识别服务正常」；日志里会记录退出码（139=段错误、
+     137=被强杀/内存不足）便于区分原因。
+
+  7) 源文件保留多久 / 磁盘满了怎么办
+     上传的源文件默认保留 RETENTION_DAYS=30 天（从上传时间算）。到期只删除源文件与
+     中间音频，任务记录和字幕文本长期保留：页面仍能查看历史字幕、下载 SRT/TXT，
+     但不能重试（需重新上传）。
+     清理每天执行一次，时刻为 CLEANUP_AT（默认 03:30），失败会每 5 分钟重试；
+     清理记录：sudo docker logs asr-web | grep cleanup
+     另外，清理时如果磁盘剩余低于 DISK_WATERMARK_GB（默认 20GB），会按最旧优先
+     提前删除已保留的源文件；这个水位判断只在每天那次清理里执行，不是实时监控。
+     新上传被拒（返回 507）用的是上传时的 UPLOAD_RESERVE_MB（默认 2GB）预留量，
+     与 20GB 水位是两套独立阈值。
+
+  8) 重启 / 换容器后任务还在吗
+     在。任务与字幕存在 data/jobs.db，源文件在 data/uploads 下，restart 或用 deploy.sh
+     重建容器都不会丢；页面会恢复历史列表，失败任务仍可重试。
+     重启时正在转写的任务会被标记为失败（状态 error，消息为“服务重启导致任务中断”），
+     可点重试重新跑；中间音频目录 data/work 在重启时清空，不影响源文件与字幕。
+
+  9) 删除任务后文件怎么处理
+     页面上点「删除任务」并确认后，会立即执行：
+       - 删除源文件 data/uploads/<任务ID>/<原文件名>；
+       - 删除中间音频 data/work/<任务ID>/audio.wav；
+       - 从数据库移除该任务的记录与字幕数据（含 SRT/TXT）。
+     删除不可恢复，需要保留的文本请提前下载 SRT/TXT。
+     若任务正在转写，删除会直接移除记录与文件；后台线程在下一次检查点发现任务已不存在
+     时停止，正在识别的那个分片不会被中断，之后也不会再写入结果。
+     与「到期自动清理」的区别：到期清理只删源文件、保留记录与字幕；
+     手动删除则是记录与文件全部移除。
+
+ 10) 忘记登录密码 / 想换账号
+     本系统不提供邮箱找回，直接在服务器上重置：
+       sudo docker exec -it asr-web /opt/venv/bin/python -m app.auth set-password
+     新密码需满足：至少 12 位、最长 128 位，首尾不能有空格，含大小写字母、数字、
+     符号中的至少三类，不含账号名、常见弱口令片段，不能有 4 个及以上连续重复字符，
+     也不能包含 1234/qwer 这类连续数字或键盘序列。改完所有已登录会话立即失效。
+     若连账号名也忘了，可查看：docker exec asr-web /opt/venv/bin/python -m app.auth show。
+
+八、重新构建（联网机构建，内网只需部署）
+---------
+  ./build_offline.sh
+  产出 asr-web-image.tar，连同 models 目录一起复制到内网机器后执行 ./deploy.sh。
+
+  镜像构建时会自动给 funasr 运行时打时间戳空指针补丁并重编 libfunasr.so
+  （约十几秒，日志里会打印“已打补丁处数: 3”），无需手工干预。
+
+  如需更换模型，直接替换 models/damo 或 models/punc_pt 下的目录，无需重建镜像。
+  如需改代码，修改 app 后重新执行该脚本即可。

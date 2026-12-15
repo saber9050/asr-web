@@ -1,0 +1,14 @@
+# 模型与运行数据不打进镜像，排除出构建上下文
+models
+data
+logs
+venv
+.venv
+.git
+.idea
+.vscode
+__pycache__
+*.pyc
+*.pyo
+*.tar
+*.log

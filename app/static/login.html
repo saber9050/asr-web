@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 - 视频转文字</title>
+<style>
+  :root {
+    --bg: #f4f6f9; --card: #fff; --border: #e3e8ef; --text: #1f2933;
+    --muted: #6b7785; --accent: #2563eb; --err: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    display: flex; align-items: center; justify-content: center; padding: 20px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    width: 380px; max-width: 100%; background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 28px 26px 22px; box-shadow: 0 18px 50px rgba(15, 23, 42, .08);
+  }
+  h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+  h1 .ver { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+  .sub { color: var(--muted); font-size: 12.5px; margin-bottom: 20px; }
+  label { display: block; font-size: 12.5px; color: var(--muted); margin: 12px 0 6px; }
+  input {
+    width: 100%; padding: 9px 11px; font: inherit; color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; background: #fff; transition: .15s;
+  }
+  input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37, 99, 235, .12); }
+  button {
+    width: 100%; margin-top: 18px; padding: 10px 14px; font: inherit; font-size: 14px;
+    border: 1px solid var(--accent); background: var(--accent); color: #fff;
+    border-radius: 8px; cursor: pointer; transition: .15s;
+  }
+  button:hover { background: #1d4ed8; }
+  button:disabled { opacity: .6; cursor: default; }
+  .err {
+    display: none; margin-top: 14px; padding: 9px 11px; border-radius: 8px;
+    background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; font-size: 12.5px;
+    word-break: break-all;
+  }
+  .err.show { display: block; }
+  .foot { margin-top: 16px; color: var(--muted); font-size: 11.5px; text-align: center; }
+</style>
+</head>
+<body>
+<form class="card" id="loginForm" autocomplete="off">
+  <h1>视频转文字 <span class="ver">v2026.12.15-3</span></h1>
+  <div class="sub">请使用管理员账号登录</div>
+  <label for="username">账号</label>
+  <input id="username" name="username" type="text" autocomplete="username" autofocus required>
+  <label for="password">密码</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <button type="submit" id="btnLogin">登录</button>
+  <div class="err" id="err"></div>
+  <div class="foot">忘记密码需在服务器上重置，无法通过邮箱找回</div>
+</form>
+<script>
+const form = document.getElementById('loginForm');
+const errBox = document.getElementById('err');
+const btn = document.getElementById('btnLogin');
+
+function showError(msg) {
+  errBox.textContent = msg;
+  errBox.classList.add('show');
+}
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  errBox.classList.remove('show');
+  btn.disabled = true;
+  btn.textContent = '登录中…';
+  try {
+    const r = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: document.getElementById('username').value.trim(),
+        password: document.getElementById('password').value,
+      }),
+    });
+    if (r.ok) {
+      window.location.replace('/');
+      return;
+    }
+    let detail = '登录失败';
+    try { const j = await r.json(); detail = j.detail || detail; } catch (e) {}
+    showError(detail);
+  } catch (e) {
+    showError('网络错误，请重试');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '登录';
+  }
+});
+</script>
+</body>
+</html>
