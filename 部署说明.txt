@@ -56,6 +56,9 @@
   sudo ./deploy.sh
 
   脚本会自动 load 镜像、启动容器并等到服务就绪。
+  启动前会先做前置检查：docker 是否可用、模型是否完整、目录能否创建、
+  挂载目录是否真的可写（用镜像本身做一次写入自检，能覆盖 userns / SELinux / NFS 等情况），
+  任一项不通过都会给出中文提示并中止，不会留下半启动的容器。
   浏览器访问 : http://<内网IP>:8000
   首次部署时脚本会自动生成登录账号（admin）与一个随机强密码并在终端打印一次，
   请记录保存；忘记或需要更换时用下面的改密码命令重置。
@@ -83,7 +86,10 @@
   错误日志   : 宿主机 ./logs/<年>/<年>-<月>/<年>-<月>-<日>.log
                （容器内路径 /var/log/asr-web，一天一个文件，只记当天错误）
                例如 ./logs/2026/2026-12/2026-12-14.log
-  数据目录   : 宿主机 ./data（容器内 /data），备份直接拷这个目录
+  数据目录   : 宿主机 ./data（容器内 /data）。容器以 root 写入，目录与文件属主是 root，
+               data/auth.json 权限为 600，普通用户直接 cp/tar 会 Permission denied，
+               备份请用 sudo：
+                 sudo tar czf asr-web-data-$(date +%F).tar.gz data
   修改密码   : sudo docker exec -it asr-web /opt/venv/bin/python -m app.auth set-password
                交互输入新密码两次，需满足强度要求；改完所有已登录会话立即失效
   查看账号   : sudo docker exec asr-web /opt/venv/bin/python -m app.auth show

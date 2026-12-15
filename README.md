@@ -154,8 +154,8 @@ tail -f logs/2026/2026-12/2026-12-15.log
 # 修改登录密码（页面上没有入口）
 sudo docker exec -it asr-web /opt/venv/bin/python -m app.auth set-password
 
-# 备份业务数据（任务、字幕、源文件、凭据）
-tar czf asr-web-data-$(date +%F).tar.gz data
+# 备份业务数据（任务、字幕、源文件、凭据）；容器以 root 写入，需 sudo
+sudo tar czf asr-web-data-$(date +%F).tar.gz data
 
 # 查看清理记录
 sudo docker logs asr-web | grep cleanup

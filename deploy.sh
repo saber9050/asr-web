@@ -12,26 +12,61 @@ MODELS_DIR="${MODELS_DIR:-$(pwd)/models}"
 LOGS_DIR="${LOGS_DIR:-$(pwd)/logs}"
 DATA_HOST_DIR="${DATA_HOST_DIR:-$(pwd)/data}"
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "未找到 docker，请先按《部署说明》安装 docker" >&2
+die() {
+  echo "[deploy] $*" >&2
   exit 1
+}
+
+# ---------- 前置检查 ----------
+command -v docker >/dev/null 2>&1 || die "未找到 docker，请先按《部署说明》第三节安装 docker"
+
+if ! docker info >/dev/null 2>&1; then
+  if [ "$(id -u)" -ne 0 ] && sudo -n docker info >/dev/null 2>&1; then
+    die "当前用户没有 docker 权限，请用 sudo 运行：sudo ./deploy.sh"
+  fi
+  die "无法连接 docker（daemon 未启动或 socket 权限不足）。请用 sudo 运行，或把当前用户加入 docker 组后重新登录"
+fi
+
+SEC_OPTS="$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null || true)"
+USERNS=0
+if printf '%s' "$SEC_OPTS" | grep -q 'name=userns'; then
+  USERNS=1
 fi
 
 if [ ! -f "$MODELS_DIR/damo/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-onnx/model_quant.onnx" ] \
    || [ ! -f "$MODELS_DIR/punc_pt/model.pt" ]; then
-  echo "模型目录不完整：$MODELS_DIR" >&2
-  echo "需要包含 damo/ 与 punc_pt/，请把交付包中的 models 目录与本脚本放在同一层，或用 MODELS_DIR=/path/to/models 指定" >&2
+  echo "[deploy] 模型目录不完整：$MODELS_DIR" >&2
+  echo "         需要包含 damo/ 与 punc_pt/，请把交付包中的 models 目录与本脚本放在同一层，" >&2
+  echo "         或用 MODELS_DIR=/path/to/models 指定" >&2
   exit 1
 fi
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  if [ -f "$TAR" ]; then
-    echo "[deploy] 加载镜像 $TAR ..."
-    docker load -i "$TAR"
+  [ -f "$TAR" ] || die "镜像 $IMAGE 不存在，且当前目录没有 $TAR"
+  echo "[deploy] 加载镜像 $TAR ..."
+  docker load -i "$TAR" >/dev/null || die "镜像加载失败，请确认 $TAR 完整"
+fi
+
+mkdir -p "$LOGS_DIR" "$DATA_HOST_DIR" 2>/dev/null \
+  || die "无法创建数据/日志目录：$DATA_HOST_DIR $LOGS_DIR（请检查父目录权限或是否只读）"
+
+# 用镜像本身做一次挂载可写自检，能一并覆盖 userns / SELinux / NFS / 属主问题
+if ! docker run --rm --network none --entrypoint sh \
+      -v "$DATA_HOST_DIR:/data" -v "$LOGS_DIR:/var/log/asr-web" \
+      "$IMAGE" -c 'touch /data/.deploy_test && rm -f /data/.deploy_test && touch /var/log/asr-web/.deploy_test && rm -f /var/log/asr-web/.deploy_test' >/dev/null 2>&1; then
+  echo "[deploy] 挂载目录不可写，容器将无法启动：" >&2
+  echo "         data: $DATA_HOST_DIR" >&2
+  echo "         logs: $LOGS_DIR" >&2
+  if [ "$USERNS" = "1" ]; then
+    echo "         检测到 docker 启用了 userns-remap：容器 root 被映射为普通 UID，导致挂载目录不可写。" >&2
+    echo "         处理：在 /etc/docker/daemon.json 去掉 userns-remap 后 systemctl restart docker" >&2
   else
-    echo "镜像 $IMAGE 不存在，且当前目录没有 $TAR" >&2
-    exit 1
+    echo "         请确认目录不是只读文件系统、不是带 root_squash 的 NFS，并可用 sudo chown -R 0:0 校正属主" >&2
   fi
+  exit 1
+fi
+if [ "$USERNS" = "1" ]; then
+  echo "[deploy] 注意：docker 启用了 userns-remap，本次挂载自检已通过，如以后重建目录需保持对映射 UID 可写" >&2
 fi
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
@@ -49,8 +84,6 @@ for var in MAX_UPLOAD_MB MAX_CONCURRENCY ASR_CHUNK_SECONDS ASR_MODEL_THREADS \
     ENV_ARGS+=(-e "$var=$val")
   fi
 done
-
-mkdir -p "$LOGS_DIR" "$DATA_HOST_DIR"
 
 echo "[deploy] 启动容器，端口 ${PORT} -> 8000"
 docker run -d --name "$NAME" --restart=always \
