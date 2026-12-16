@@ -166,7 +166,7 @@ sudo docker logs asr-web | grep cleanup
 ## 已知限制
 
 1. **基础镜像与运行时补丁**：`funasr-runtime-sdk-cpu-0.4.7` 的 C++ 运行时在「识别结果时间戳为空」时会 `size_t` 下溢并触发 SIGSEGV。上游 main 分支已修复。本项目在镜像构建阶段用 `sed` 给 `funasrruntime.cpp` 打同样的边界补丁并重编 `libfunasr.so`，因此镜像构建会多花十几秒。
-2. **仅 CPU 推理**，需要 AVX2；实测长视频 RTF 约 0.1~0.2，常驻内存约 2.3~2.6GB。
+2. **仅 CPU 推理**，需要 AVX2；实测长视频 RTF 约 0.1～0.2，常驻内存约 2.3～2.6GB。
 3. **单账号**，无邮箱找回；忘记密码只能登录服务器执行 `set-password`。
 4. **内网 HTTP 直连**：会话 Cookie 未设置 `Secure`，如需公网/跨网段暴露，请在前面加 HTTPS 反向代理并自行加固。
 5. 模型文件不入库，需按「快速开始」自行准备。
