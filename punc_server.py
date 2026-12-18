@@ -7,7 +7,9 @@
 说话人分离复用同一份 torch/funasr 环境，避免再起一个重型进程。
 
 接口：
-  GET  /health        -> {"ready", "loading", "error", "spk_ready", "spk_loading", "spk_error"}
+  GET  /health        -> {"ready", "loading", "error",
+                          "spk_ready", "spk_loading", "spk_error",
+                          "vad_ready", "vad_loading", "vad_error"}
   POST /punc          -> {"texts": [...]} -> {"texts": [...]}
   POST /spk           -> {"wav_path", "segments": [[start_ms, end_ms], ...], "num_speakers": 0}
                       -> {"speakers": [0, 1, ...], "n_speakers": 2}
@@ -29,25 +31,52 @@ MAX_ITEMS = 200
 MAX_CHARS = 800
 
 SPK_MODEL_DIR = os.getenv("SPK_MODEL_DIR", "/workspace/models/campplus")
+VAD_MODEL_DIR = os.getenv("VAD_MODEL_DIR", "/workspace/models/fsmn_vad")
 SPK_MAX_SEGMENTS = 5000
 SPK_MIN_DURATION_MS = 100
 # 声纹分析窗口：2.5 秒窗 / 1.25 秒移，在语音段上滑动
 SPK_WINDOW_SECONDS = 2.5
 SPK_WINDOW_SHIFT_SECONDS = 1.25
 SPK_MIN_TAIL_SECONDS = 0.8
-# 能量 VAD：采样点 RMS 阈值（-38dBFS 左右），用于过滤静音/噪声
+# 语音切分：优先用 FSMN-VAD 模型；模型不可用时退回能量 VAD（RMS 阈值）
+SPK_VAD_CHUNK_SECONDS = 300
 SPK_SPEECH_THRESHOLD = 0.012
 SPK_MIN_SILENCE_SECONDS = 0.35
 SPK_MIN_SPEECH_SECONDS = 0.4
+# 最小话轮时长：短于该值的孤立说话人片段并入相邻更长的话轮
+SPK_MIN_TURN_MS = 1200
 # 自动聚类后，质心余弦相似度高于该阈值的簇视为同一说话人被拆开，重新合并
 SPK_MERGE_COS = 0.65
 
 _state = {"ready": False, "error": None, "loading": True}
 _spk_state = {"ready": False, "error": None, "loading": True}
+_vad_state = {"ready": False, "error": None, "loading": True}
 _model = None
 _spk_model = None
+_vad_model = None
 _lock = threading.Lock()
 _spk_lock = threading.Lock()
+_vad_lock = threading.Lock()
+
+
+def _load_vad():
+    global _vad_model
+    try:
+        import torch
+        from funasr import AutoModel
+
+        torch.set_num_threads(THREADS)
+        if not os.path.isdir(VAD_MODEL_DIR):
+            raise FileNotFoundError("VAD 模型目录不存在：%s" % VAD_MODEL_DIR)
+        _vad_model = AutoModel(model=VAD_MODEL_DIR, device="cpu", disable_update=True)
+        _vad_state["ready"] = True
+        _vad_state["loading"] = False
+        print("[vad] 语音端点模型加载完成", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        _vad_state["error"] = f"{type(exc).__name__}: {exc}"
+        _vad_state["loading"] = False
+        print("[vad] 语音端点模型加载失败：", _vad_state["error"], flush=True)
+        log_error("vad", "语音端点模型加载失败：" + _vad_state["error"], exc)
 
 
 def _load_spk():
@@ -72,7 +101,8 @@ def _load_spk():
 
 def _load():
     global _model
-    # 先加载轻量的说话人模型，再加载标点模型；punc ready 时两者都已就绪
+    # 先加载轻量的 VAD / 说话人模型，再加载标点模型；punc ready 时三者都已就绪
+    _load_vad()
     _load_spk()
     try:
         import torch
@@ -187,6 +217,54 @@ def _merge_similar_clusters(x, labels, oracle: bool = False):
     return labels
 
 
+def _spectral_labels(x, k=None):
+    from funasr.models.campplus.cluster_backend import SpectralCluster
+
+    n = len(x)
+    if n < 6:
+        return _greedy_cluster(x)
+    labels = SpectralCluster(min_num_spks=1, max_num_spks=min(8, n))(
+        x.copy(), oracle_num=k
+    )
+    return [int(v) for v in labels]
+
+
+def _select_auto_k(x, current_labels):
+    """用轮廓系数校正谱聚类自动估计的人数：人数更多但提升不明显时不采用。"""
+    import numpy as np
+    from sklearn.metrics import silhouette_score
+
+    n = len(x)
+    cur_k = len(set(int(v) for v in current_labels))
+    if n < 12 or cur_k <= 1:
+        return None
+    points = x
+    if n > 600:
+        rng = np.random.RandomState(0)
+        points = x[np.sort(rng.choice(n, 600, replace=False))]
+    max_k = min(6, len(points) - 1)
+    scores = {}
+    for k in range(2, max_k + 1):
+        try:
+            labels = _spectral_labels(points, k)
+        except Exception:  # noqa: BLE001
+            continue
+        if len(set(labels)) < 2:
+            continue
+        try:
+            scores[k] = float(silhouette_score(points, labels, metric="cosine"))
+        except Exception:  # noqa: BLE001
+            continue
+    if not scores:
+        return None
+    best = max(scores.values())
+    # 简约惩罚 0.03：多分出一个说话人必须带来明显的轮廓系数提升
+    for k in sorted(scores):
+        if scores[k] >= best - 0.03:
+            return k
+    return None
+
+
 def _cluster(x, oracle: int = 0):
     """对归一化声纹做全局聚类，返回每个片段的说话人编号。"""
     n = len(x)
@@ -202,16 +280,16 @@ def _cluster(x, oracle: int = 0):
         labels = _greedy_cluster(x)
     else:
         try:
-            from funasr.models.campplus.cluster_backend import SpectralCluster
-
-            labels = SpectralCluster(min_num_spks=1, max_num_spks=min(8, n))(
-                x.copy(), oracle_num=oracle_num
-            )
-            labels = [int(v) for v in labels]
+            labels = _spectral_labels(x, oracle_num)
+            if oracle_num is None:
+                chosen = _select_auto_k(x, labels)
+                if chosen is not None:
+                    try:
+                        labels = _spectral_labels(x, chosen)
+                    except Exception:  # noqa: BLE001
+                        pass
         except Exception:  # noqa: BLE001
             labels = _greedy_cluster(x)
-    import numpy as np
-
     labels = _merge_similar_clusters(x, labels, oracle=oracle_num is not None)
     return [int(v) for v in labels]
 
@@ -270,6 +348,96 @@ def _speech_regions(wav_path: str, fs: int, total_frames: int):
     return [(a, b) for a, b in merged if b - a >= SPK_MIN_SPEECH_SECONDS]
 
 
+def _vad_regions(wav_path: str, fs: int, total_frames: int):
+    """用 FSMN-VAD 模型分块识别语音区间，返回 [(start_sec, end_sec)]；模型不可用返回 []。"""
+    import contextlib
+    import io
+    import wave
+
+    import numpy as np
+
+    if not _vad_state["ready"] or _vad_model is None:
+        return []
+    out = []
+    chunk_frames = SPK_VAD_CHUNK_SECONDS * fs
+    with wave.open(wav_path, "rb") as wf:
+        pos = 0
+        while pos < total_frames:
+            wf.setpos(pos)
+            want = min(chunk_frames, total_frames - pos)
+            pcm = np.frombuffer(wf.readframes(want), dtype=np.int16)
+            if pcm.size == 0:
+                break
+            offset_ms = pos * 1000.0 / fs
+            with _vad_lock:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        res = _vad_model.generate(input=pcm, fs=fs, disable_pbar=True)
+                    except TypeError:
+                        res = _vad_model.generate(input=pcm, disable_pbar=True)
+            segs = []
+            if res:
+                segs = (res[0] or {}).get("value") or []
+            for item in segs:
+                try:
+                    a_ms, b_ms = float(item[0]) + offset_ms, float(item[1]) + offset_ms
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if b_ms > a_ms:
+                    out.append((a_ms / 1000.0, b_ms / 1000.0))
+            pos += want
+    merged = []
+    for a, b in out:
+        if merged and a - merged[-1][1] < SPK_MIN_SILENCE_SECONDS:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return [(a, b) for a, b in merged if b - a >= SPK_MIN_SPEECH_SECONDS]
+
+
+def _smooth_clause_labels(labels, parsed):
+    """时域平滑：合并短孤立片段，并把短于 SPK_MIN_TURN_MS 的短话轮并入相邻较长话轮。"""
+    labels = list(labels)
+    if len(labels) <= 1:
+        return labels
+    # 1) 夹在左右同一说话人之间、且不足最小时长的孤立片段
+    changed = True
+    while changed:
+        changed = False
+        for i in range(1, len(labels) - 1):
+            if labels[i] != labels[i - 1] and labels[i - 1] == labels[i + 1]:
+                if parsed[i][1] - parsed[i][0] <= SPK_MIN_TURN_MS:
+                    labels[i] = labels[i - 1]
+                    changed = True
+    # 2) 短话轮并入相邻更长的话轮
+    for _ in range(len(labels)):
+        runs = []
+        i = 0
+        while i < len(labels):
+            j = i
+            while j + 1 < len(labels) and labels[j + 1] == labels[i]:
+                j += 1
+            runs.append((i, j, parsed[j][1] - parsed[i][0], labels[i]))
+            i = j + 1
+        if len(runs) <= 1:
+            break
+        short = [(idx, run) for idx, run in enumerate(runs) if run[2] < SPK_MIN_TURN_MS]
+        if not short:
+            break
+        idx, run = min(short, key=lambda item: item[1][2])
+        candidates = []
+        if idx > 0:
+            candidates.append((runs[idx - 1][2], runs[idx - 1][3]))
+        if idx + 1 < len(runs):
+            candidates.append((runs[idx + 1][2], runs[idx + 1][3]))
+        if not candidates:
+            break
+        target = max(candidates, key=lambda item: item[0])[1]
+        for k in range(run[0], run[1] + 1):
+            labels[k] = target
+    return labels
+
+
 def _regions_from_segments(parsed):
     merged = []
     for start_ms, end_ms in sorted(parsed):
@@ -309,7 +477,14 @@ def _diarize(wav_path: str, segments, num_speakers: int = 0):
             raise ValueError("说话人分离需要单声道 16bit wav")
         total_frames = wf.getnframes()
 
-    regions = _speech_regions(wav_path, fs, total_frames)
+    try:
+        regions = _vad_regions(wav_path, fs, total_frames)
+    except Exception as exc:  # noqa: BLE001 - VAD 异常时退回能量 VAD
+        log_error("vad", "语音端点模型处理失败，改用能量 VAD：%s" % exc, exc)
+        regions = []
+    if not regions:
+        # 模型不可用/异常时退回能量 VAD，保证说话人分离仍能工作
+        regions = _speech_regions(wav_path, fs, total_frames)
     if not regions:
         regions = _regions_from_segments(parsed)
     if not regions:
@@ -380,15 +555,7 @@ def _diarize(wav_path: str, segments, num_speakers: int = 0):
             nearest = min(range(len(centers)), key=lambda i: abs(centers[i] - mid))
             clause_labels.append(int(win_labels[nearest]))
 
-    # 轻量平滑：夹在左右同一说话人之间、且不足 1 秒的孤立片段合并到两侧
-    changed = True
-    while changed:
-        changed = False
-        for i in range(1, len(clause_labels) - 1):
-            if clause_labels[i] != clause_labels[i - 1] and clause_labels[i - 1] == clause_labels[i + 1]:
-                if parsed[i][1] - parsed[i][0] <= 1000:
-                    clause_labels[i] = clause_labels[i - 1]
-                    changed = True
+    clause_labels = _smooth_clause_labels(clause_labels, parsed)
 
     # 按首次出现顺序重新编号为 0,1,2...，使“说话人1”总是先开口的那位
     mapping = {}
@@ -428,6 +595,9 @@ class Handler(BaseHTTPRequestHandler):
                 "spk_ready": _spk_state["ready"],
                 "spk_loading": _spk_state["loading"],
                 "spk_error": _spk_state["error"],
+                "vad_ready": _vad_state["ready"],
+                "vad_loading": _vad_state["loading"],
+                "vad_error": _vad_state["error"],
             })
         else:
             self._send(404, {"error": "not found"})

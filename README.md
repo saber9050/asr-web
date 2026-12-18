@@ -9,7 +9,7 @@
 - **大文件上传**：8MB 分片、边收边写（整文件只落盘一份）、断点续传、上传进度
 - **类型校验**：只接受视频 / 音频，页面上传前拦截，后端返回 415；音频（mp3/wav/m4a 等）可直接转写
 - **离线识别**：FunASR Paraformer（带逐字时间戳）+ FSMN-VAD；标点由 Python FunASR `ct-punc` 做纯文本后处理
-- **说话人区分**：CAM++ 声纹向量 + 全局谱聚类，自动按话轮标注「说话人1 / 说话人2 …」；导出的 TXT 与页面按话轮带说话人标签（SRT 保持纯字幕）
+- **说话人区分**：FSMN-VAD（模型不可用时退回能量 VAD）+ CAM++ 声纹向量 + 全局谱聚类 + 短话轮时域平滑，自动按话轮标注「说话人1 / 说话人2 …」；导出的 TXT 与页面按话轮带说话人标签（SRT 保持纯字幕）
 - **崩溃自愈**：识别进程守护重启 + 低音量降噪 / 静音化 / 切半重试 + 占位符兜底，任务不会因个别片段失败
 - **持久化**：任务与字幕存 SQLite，源文件按 `data/uploads/<任务ID>/` 存放，换容器 / 重启不丢
 - **保留策略**：源文件默认保留 30 天，到期只删文件、保留任务记录与字幕；磁盘水位不足时最旧优先清理
@@ -71,6 +71,7 @@ asr-web/
 | `models/damo/speech_fsmn_vad_zh-cn-16k-common-onnx` | 语音端点检测 | 同名模型 |
 | `models/punc_pt` | 标点恢复（Python FunASR ct-punc） | `ct-punc` 系列 |
 | `models/campplus` | 说话人声纹嵌入（CAM++，约 27MB） | `iic/speech_campplus_sv_zh-cn_16k-common` |
+| `models/fsmn_vad` | 说话人分离用的语音端点检测（PyTorch 版 FSMN-VAD，约 1.7MB） | `iic/speech_fsmn_vad_zh-cn-16k-common-pytorch` |
 
 ```bash
 pip install modelscope
@@ -80,11 +81,13 @@ snapshot_download('damo/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-commo
                   cache_dir='models')
 snapshot_download('damo/speech_fsmn_vad_zh-cn-16k-common-onnx', cache_dir='models')
 snapshot_download('iic/speech_campplus_sv_zh-cn_16k-common', cache_dir='models')
+snapshot_download('iic/speech_fsmn_vad_zh-cn-16k-common-pytorch', cache_dir='models')
 PY
 mv models/iic/speech_campplus_sv_zh-cn_16k-common models/campplus
+mv models/iic/speech_fsmn_vad_zh-cn-16k-common-pytorch models/fsmn_vad
 ```
 
-`deploy.sh` 会校验 `models/damo/.../model_quant.onnx`、`models/punc_pt/model.pt` 与 `models/campplus/campplus_cn_common.bin` 是否存在。
+`deploy.sh` 会校验 `models/damo/.../model_quant.onnx`、`models/punc_pt/model.pt`、`models/campplus/campplus_cn_common.bin` 与 `models/fsmn_vad/model.pt` 是否存在。
 
 ### 2. 构建镜像
 

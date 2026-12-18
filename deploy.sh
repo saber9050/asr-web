@@ -35,9 +35,10 @@ fi
 
 if [ ! -f "$MODELS_DIR/damo/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-onnx/model_quant.onnx" ] \
    || [ ! -f "$MODELS_DIR/punc_pt/model.pt" ] \
-   || [ ! -f "$MODELS_DIR/campplus/campplus_cn_common.bin" ]; then
+   || [ ! -f "$MODELS_DIR/campplus/campplus_cn_common.bin" ] \
+   || [ ! -f "$MODELS_DIR/fsmn_vad/model.pt" ]; then
   echo "[deploy] 模型目录不完整：$MODELS_DIR" >&2
-  echo "         需要包含 damo/、punc_pt/ 与 campplus/，请把交付包中的 models 目录与本脚本放在同一层，" >&2
+  echo "         需要包含 damo/、punc_pt/、campplus/ 与 fsmn_vad/，请把交付包中的 models 目录与本脚本放在同一层，" >&2
   echo "         或用 MODELS_DIR=/path/to/models 指定" >&2
   exit 1
 fi
