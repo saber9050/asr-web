@@ -12,7 +12,7 @@ import os
 import subprocess
 import wave
 
-from . import asr_client, config, errlog, punc_client, subtitles
+from . import asr_client, config, errlog, punc_client, spk_client, subtitles
 
 
 class TranscribeError(RuntimeError):
@@ -213,7 +213,7 @@ def _punctuate(sentences):
     return results
 
 
-def transcribe_wav(wav_path: str, wav_name: str, duration_ms: int, on_progress=None) -> dict:
+def transcribe_wav(wav_path: str, wav_name: str, duration_ms: int, on_progress=None, on_stage=None) -> dict:
     chunk_sec = max(config.ASR_CHUNK_SECONDS, 30)
     try:
         wf = wave.open(wav_path, "rb")
@@ -249,18 +249,57 @@ def transcribe_wav(wav_path: str, wav_name: str, duration_ms: int, on_progress=N
                 on_progress((idx + 1) / chunk_count * 0.95)
 
     result = subtitles.build("".join(texts), stamps, duration_ms, heuristic=False)
-    sentences = result["sentences"]
+    coarse = result["sentences"]
 
-    punctuated = _punctuate(sentences)
+    punctuated = _punctuate(coarse)
     if punctuated:
-        for item, text in zip(sentences, punctuated):
+        result["punctuation_source"] = "model"
+        punct_texts = []
+        for item, text in zip(coarse, punctuated):
             text = (text or "").strip()
+            punct_texts.append(text or item["text"])
+    else:
+        subtitles.add_terminal_punctuation(coarse)
+        result["punctuation_source"] = "heuristic"
+        punct_texts = [item["text"] for item in coarse]
+
+    # 说话人分离：先把长句按标点细切成短语，再对整段 wav 做全局聚类
+    clauses = subtitles.refine_clauses(coarse, punct_texts)
+    labels = None
+    if clauses:
+        if on_stage:
+            on_stage("diarizing", "区分说话人中", 95)
+        try:
+            labels = spk_client.diarize(
+                wav_path,
+                [[c["start_ms"], c["end_ms"]] for c in clauses],
+                config.SPEAKER_COUNT,
+            )
+        except Exception:  # noqa: BLE001 - 说话人分离失败一律降级，不影响转写
+            labels = None
+        if labels is None:
+            errlog.log_error("spk", "说话人分离不可用，本次结果不含说话人标签：%s" % wav_name)
+        elif len(labels) == len(clauses):
+            sentences = subtitles.merge_speaker_sentences(clauses, labels)
+            if sentences:
+                result["sentences"] = sentences
+                result["speakers"] = [
+                    "说话人%d" % (i + 1) for i in range(max(labels) + 1)
+                ]
+            else:
+                labels = None
+        else:
+            errlog.log_error("spk", "说话人分离不可用，本次结果不含说话人标签：%s" % wav_name)
+            labels = None
+
+    if labels is None:
+        # 降级（说话人服务不可用）：保持与旧版本一致的粗分句结果
+        for item, text in zip(coarse, punct_texts):
             if text:
                 item["text"] = text
-        result["punctuation_source"] = "model"
-    else:
-        subtitles.add_terminal_punctuation(sentences)
-        result["punctuation_source"] = "heuristic"
+        for item in coarse:
+            item.pop("_char_times", None)
+        result["sentences"] = coarse
 
-    result["text"] = "".join(s["text"] for s in sentences)
+    result["text"] = "".join(s["text"] for s in result["sentences"])
     return result

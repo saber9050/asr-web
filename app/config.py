@@ -15,9 +15,13 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 容器内 funasr 离线服务地址（明文 ws，不对外暴露）
 FUNASR_WS_URL = os.getenv("FUNASR_WS_URL", "ws://127.0.0.1:10095")
 ASR_PORT = _int("ASR_PORT", 10095)
-# 标点恢复服务（Python 进程，纯文本后处理）
+# Python 模型服务（标点恢复 + 说话人分离），默认与标点共用 10097 端口
 PUNC_URL = os.getenv("PUNC_URL", "http://127.0.0.1:10097")
 PUNC_TIMEOUT = _int("PUNC_TIMEOUT", 60)
+SPK_URL = os.getenv("SPK_URL", PUNC_URL)
+SPK_TIMEOUT = _int("SPK_TIMEOUT", 1800)
+# 说话人数：0 表示自动估计，>0 强制按该人数聚类（用于自动估计不准时兜底）
+SPEAKER_COUNT = _int("SPEAKER_COUNT", 0)
 # 单次识别最长等待时间（秒）
 FUNASR_TIMEOUT = _int("FUNASR_TIMEOUT", 3600)
 # 识别进程崩溃后等待其恢复的最长时间（秒）

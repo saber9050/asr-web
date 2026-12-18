@@ -1,7 +1,7 @@
 #!/bin/bash
 # 单容器内启动三个进程：
 #   1) funasr ASR 服务（VAD + 识别，不带标点模型，端口 10095）
-#   2) Python 标点服务（FunASR ct-punc 纯文本后处理，端口 10097）
+#   2) Python 模型服务（FunASR ct-punc 标点 + CAM++ 说话人分离，端口 10097）
 #   3) Web 服务（前台，端口 8000）
 # 两个后台进程都有守护，意外退出会自动拉起。
 set -euo pipefail

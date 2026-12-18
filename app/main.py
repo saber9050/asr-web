@@ -14,6 +14,7 @@ from . import auth, config, errlog, subtitles, uploads
 from .asr_client import is_ready
 from .jobs import store
 from .punc_client import available as punc_available
+from .spk_client import available as speaker_available
 
 app = FastAPI(title="视频转文字服务")
 
@@ -176,6 +177,7 @@ def health_detail():
         "status": "ok" if alive else "degraded",
         "funasr": "up" if alive else "down",
         "punc": "up" if punc_available() else "down",
+        "speaker": "up" if speaker_available() else "down",
         "running_jobs": store.running_count(),
         "max_upload_mb": config.MAX_UPLOAD_MB,
         "upload_chunk_mb": config.UPLOAD_CHUNK_MB,

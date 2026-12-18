@@ -266,8 +266,12 @@ class JobStore:
                     last["p"] = pct
                     self._update(job_id, progress=pct)
 
+            def on_stage(stage: str, message: str, progress: int):
+                self._update(job_id, stage=stage, message=message, progress=progress)
+
             result = transcriber.transcribe_wav(
-                wav_path, row["filename"], duration_ms, on_progress=on_progress
+                wav_path, row["filename"], duration_ms,
+                on_progress=on_progress, on_stage=on_stage,
             )
             self._check_cancel(job_id)
 

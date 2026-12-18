@@ -4,7 +4,7 @@
 一、交付物
 ---------
   asr-web-image.tar    镜像包（约 1.2GB 未压缩归档，docker load 后占约 5.3GB）
-  models/              模型目录（约 1.4GB：融合 ASR + VAD + Python 标点）
+  models/              模型目录（约 1.4GB：融合 ASR + VAD + Python 标点 + CAM++ 说话人声纹）
   deploy.sh            一键启动脚本
   部署说明.txt         本文件
 
@@ -56,7 +56,7 @@
   sudo ./deploy.sh
 
   脚本会自动 load 镜像、启动容器并等到服务就绪。
-  启动前会先做前置检查：docker 是否可用、模型是否完整、目录能否创建、
+  启动前会先做前置检查：docker 是否可用、模型是否完整（damo / punc_pt / campplus）、目录能否创建、
   挂载目录是否真的可写（用镜像本身做一次写入自检，能覆盖 userns / SELinux / NFS 等情况），
   任一项不通过都会给出中文提示并中止，不会留下半启动的容器。
   浏览器访问 : http://<内网IP>:8000
@@ -103,7 +103,7 @@
   重启服务   : sudo docker restart asr-web
   健康检查   : sudo docker exec asr-web curl -s http://127.0.0.1:8000/api/health
                未登录只返回 {"status":"ok"}（异常时为 degraded），供容器健康检查使用；
-               登录后页面会调用 /api/health/detail，返回 funasr/punc 状态、
+               登录后页面会调用 /api/health/detail，返回 funasr/punc/speaker 状态、
                running_jobs、max_upload_mb、upload_chunk_mb、retention_days、disk_free_gb
   容器自带健康检查，异常时 docker ps 会显示 (unhealthy)
 
@@ -150,6 +150,8 @@
   FUNASR_RECOVER_TIMEOUT  识别进程崩溃后等待恢复的时间，默认 180 秒
   SENTENCE_GAP_MS      断句静音阈值，默认 1200 毫秒
   SENTENCE_MAX_CHARS   单句最大字数，默认 40
+  SPEAKER_COUNT        说话人数，默认 0 自动估计；设为 2 等数字则强制按该人数聚类
+  SPK_TIMEOUT          说话人分离请求超时秒数，默认 1800（长音频按总时长估算）
   MODEL_DIR            融合 ASR 模型目录，默认带逐字时间戳
   VAD_DIR              VAD 模型目录
   PUNC_MODEL_DIR       Python 标点模型目录，默认 /workspace/models/punc_pt
@@ -227,7 +229,16 @@
      与「到期自动清理」的区别：到期清理只删源文件、保留记录与字幕；
      手动删除则是记录与文件全部移除。
 
- 10) 忘记登录密码 / 想换账号
+ 10) 说话人区分怎么用 / 导出文件有什么不同 / 不准确怎么办
+     转写完成后会自动区分说话人，页面分句前显示「说话人1 / 说话人2 …」（按首次开口顺序编号）。
+     导出的 TXT 按话轮合并，每行前缀类似「说话人1：……」；SRT 仍是纯字幕（不带说话人前缀），
+     但分句会比旧版本更细，避免一句话跨多个人。旧任务（无说话人标签）TXT 保持原格式。
+     本功能使用 CAM++ 声纹模型做匿名分组，不是识别真实姓名；重叠说话、音色相近或人数较多时
+     会出现错分。若自动估计人数不准，可在启动时指定人数：
+       SPEAKER_COUNT=2 sudo -E ./deploy.sh
+     说话人模型缺失或服务异常时不会导致任务失败，只是结果不带说话人标签并写入错误日志（[spk]）。
+
+ 11) 忘记登录密码 / 想换账号
      本系统不提供邮箱找回，直接在服务器上重置：
        sudo docker exec -it asr-web /opt/venv/bin/python -m app.auth set-password
      新密码需满足：至少 12 位、最长 128 位，首尾不能有空格，含大小写字母、数字、
@@ -243,5 +254,5 @@
   镜像构建时会自动给 funasr 运行时打时间戳空指针补丁并重编 libfunasr.so
   （约十几秒，日志里会打印“已打补丁处数: 3”），无需手工干预。
 
-  如需更换模型，直接替换 models/damo 或 models/punc_pt 下的目录，无需重建镜像。
+  如需更换模型，直接替换 models/damo、models/punc_pt 或 models/campplus 下的目录，无需重建镜像。
   如需改代码，修改 app 后重新执行该脚本即可。

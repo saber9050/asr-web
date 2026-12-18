@@ -164,6 +164,16 @@
     flex: none; font-family: "SFMono-Regular", Consolas, monospace;
     font-size: 11.5px; color: var(--accent); padding-top: 2px; min-width: 96px;
   }
+  .segment .spk {
+    flex: none; font-size: 11.5px; line-height: 20px; padding: 0 7px; border-radius: 10px;
+    height: 20px; align-self: flex-start; margin-top: 1px; white-space: nowrap; font-weight: 500;
+    background: #ccfbf1; color: #0f766e;
+  }
+  .segment .spk.spk1 { background: #dbeafe; color: #1d4ed8; }
+  .segment .spk.spk2 { background: #ede9fe; color: #6d28d9; }
+  .segment .spk.spk3 { background: #fef3c7; color: #b45309; }
+  .segment .spk.spk4 { background: #ffe4e6; color: #be123c; }
+  .segment .spk.spk5 { background: #e0f2fe; color: #0369a1; }
   .segment .tx { flex: 1; user-select: text; }
 
   .empty {
@@ -775,6 +785,7 @@ function renderDetail() {
         <span>状态：${statusLabel(job.status)}</span>
         ${result ? `<span>时长：${fmtDuration(result.duration_ms)}</span>` : ''}
         ${result ? `<span>分句：${result.sentences.length}</span>` : ''}
+        ${result && result.speakers && result.speakers.length ? `<span>说话人：${result.speakers.length}</span>` : ''}
         ${result ? `<span>字数：${result.char_count}</span>` : ''}
         ${job.elapsed_ms ? `<span>耗时：${(job.elapsed_ms / 1000).toFixed(1)}s</span>` : ''}
         ${result && result.rtf != null ? `<span>RTF：${result.rtf}</span>` : ''}
@@ -818,9 +829,17 @@ function renderDetail() {
       style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%"></div>`;
   }).join('');
 
+  const speakerBadge = (name) => {
+    if (!name) return '';
+    const m = /(\d+)$/.exec(name);
+    const idx = m ? (parseInt(m[1], 10) - 1) % 6 : 0;
+    return `<div class="spk spk${idx >= 0 ? idx : 0}">${escapeHtml(name)}</div>`;
+  };
+
   const rows = result.sentences.map((s, i) => `
     <div class="segment" id="seg-${i}">
       <div class="ts">${fmtTime(s.start_ms)}</div>
+      ${speakerBadge(s.speaker)}
       <div class="tx">${escapeHtml(s.text)}</div>
     </div>`).join('');
 
@@ -863,7 +882,14 @@ function bindDetailButtons(job) {
   if (srt) srt.onclick = () => { window.location.href = `/api/jobs/${job.id}/srt`; };
   if (txt) txt.onclick = () => { window.location.href = `/api/jobs/${job.id}/txt`; };
   if (copy) copy.onclick = async () => {
-    const text = job.result ? job.result.text : '';
+    let text = job.result ? job.result.text : '';
+    try {
+      const resp = await fetch(`/api/jobs/${job.id}/txt`, { credentials: 'same-origin' });
+      if (resp.ok) {
+        const txt = await resp.text();
+        if (txt) text = txt;
+      }
+    } catch (e) { /* 取不到导出文本时退回复制纯文本 */ }
     try {
       await navigator.clipboard.writeText(text);
       toast('已复制全文');

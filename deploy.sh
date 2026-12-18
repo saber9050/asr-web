@@ -34,9 +34,10 @@ if printf '%s' "$SEC_OPTS" | grep -q 'name=userns'; then
 fi
 
 if [ ! -f "$MODELS_DIR/damo/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-onnx/model_quant.onnx" ] \
-   || [ ! -f "$MODELS_DIR/punc_pt/model.pt" ]; then
+   || [ ! -f "$MODELS_DIR/punc_pt/model.pt" ] \
+   || [ ! -f "$MODELS_DIR/campplus/campplus_cn_common.bin" ]; then
   echo "[deploy] 模型目录不完整：$MODELS_DIR" >&2
-  echo "         需要包含 damo/ 与 punc_pt/，请把交付包中的 models 目录与本脚本放在同一层，" >&2
+  echo "         需要包含 damo/、punc_pt/ 与 campplus/，请把交付包中的 models 目录与本脚本放在同一层，" >&2
   echo "         或用 MODELS_DIR=/path/to/models 指定" >&2
   exit 1
 fi
@@ -76,7 +77,7 @@ ENV_ARGS=()
 for var in MAX_UPLOAD_MB MAX_CONCURRENCY ASR_CHUNK_SECONDS ASR_MODEL_THREADS \
            ASR_DECODER_THREADS RETENTION_DAYS DISK_WATERMARK_GB CLEANUP_AT \
            AUTH_IDLE_HOURS FUNASR_RECOVER_TIMEOUT \
-           SENTENCE_GAP_MS SENTENCE_MAX_CHARS \
+           SENTENCE_GAP_MS SENTENCE_MAX_CHARS SPEAKER_COUNT SPK_TIMEOUT \
            PUNC_THREADS QUIET_RMS_THRESHOLD CHUNK_SPLIT_DEPTH CHUNK_PAD_SECONDS \
            UPLOAD_CHUNK_MB UPLOAD_IDLE_HOURS UPLOAD_RESERVE_MB; do
   val="${!var:-}"

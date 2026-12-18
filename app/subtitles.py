@@ -73,14 +73,19 @@ def build(text: str, timestamps, duration_ms: int, heuristic: bool = True) -> di
 
     sentences = []
     buf = []
+    buf_times = []
     buf_start = None
     buf_end = None
 
     def flush(reason="end"):
-        nonlocal buf, buf_start, buf_end
+        nonlocal buf, buf_times, buf_start, buf_end
         if not buf:
             return
-        seg_text = "".join(buf).strip()
+        raw_text = "".join(buf)
+        left = len(raw_text) - len(raw_text.lstrip())
+        right = len(raw_text.rstrip())
+        seg_text = raw_text.strip()
+        seg_times = buf_times[left:right] if len(buf_times) == len(raw_text) else []
         if seg_text:
             if heuristic:
                 seg_text += "，" if reason == "limit" else "。"
@@ -90,9 +95,12 @@ def build(text: str, timestamps, duration_ms: int, heuristic: bool = True) -> di
                     "start_ms": int(buf_start or 0),
                     "end_ms": int(buf_end or buf_start or 0),
                     "text": seg_text,
+                    # 内部字段：逐字时间，供说话人细切使用，落库前会移除
+                    "_char_times": [list(t) for t in seg_times],
                 }
             )
         buf = []
+        buf_times = []
         buf_start = None
         buf_end = None
 
@@ -103,12 +111,14 @@ def build(text: str, timestamps, duration_ms: int, heuristic: bool = True) -> di
             nxt = chars[i + 1] if i + 1 < len(chars) else ""
             if prev.isascii() and prev.isalnum() and nxt.isascii() and nxt.isalnum():
                 buf.append(" ")
+                buf_times.append(times[i])
             continue
         start, end = times[i]
         if buf_start is None:
             buf_start = start
         buf_end = max(buf_end or 0, end)
         buf.append(ch)
+        buf_times.append((start, end))
 
         nxt_start = None
         if i + 1 < len(chars):
@@ -158,6 +168,150 @@ def add_terminal_punctuation(sentences) -> None:
         item["text"] = text
 
 
+_CLAUSE_BREAK = SENT_END | SOFT_BREAK
+
+
+def _sentence_char_times(sentence):
+    """取某句原始文本的逐字时间；缺失时按句起止时间均摊。"""
+    raw = sentence.get("text") or ""
+    times = sentence.get("_char_times") or []
+    start = int(sentence.get("start_ms") or 0)
+    end = int(sentence.get("end_ms") or 0)
+    if len(times) >= len(raw):
+        return raw, [(int(t[0]), int(t[1])) for t in times[: len(raw)]]
+    n = max(len(raw), 1)
+    span = max(end - start, 1)
+    step = span / n
+    return raw, [(int(start + i * step), int(start + (i + 1) * step)) for i in range(len(raw))]
+
+
+def refine_clauses(sentences, punctuated_texts):
+    """把（已补标点的）句子按标点细切成短语级片段，用于说话人归属。
+
+    返回 [{start_ms, end_ms, text}]。标点模型插入的标点按前一个字的时间作为边界。
+    """
+    clauses = []
+    for idx, sentence in enumerate(sentences):
+        ptext = punctuated_texts[idx] if idx < len(punctuated_texts) else ""
+        ptext = (ptext or sentence.get("text") or "").strip()
+        if not ptext:
+            continue
+        raw, raw_times = _sentence_char_times(sentence)
+        sentence_start = int(sentence.get("start_ms") or 0)
+        raw_pos = 0
+        last_end = sentence_start
+        mapped = []
+        for ch in ptext:
+            if ch.isspace() or ch in PUNCT:
+                mapped.append((ch, last_end, last_end))
+                continue
+            found = raw.find(ch, raw_pos)
+            if found == -1 or found - raw_pos > 8:
+                if raw_pos < len(raw_times):
+                    st, en = raw_times[raw_pos]
+                    raw_pos += 1
+                else:
+                    st, en = last_end, last_end
+            else:
+                raw_pos = found
+                st, en = raw_times[raw_pos]
+                raw_pos += 1
+            en = max(int(en), int(st))
+            last_end = max(last_end, en)
+            mapped.append((ch, int(st), en))
+
+        cur_chars = []
+        cur_start = None
+        cur_end = None
+        core_count = 0
+
+        def flush():
+            nonlocal cur_chars, cur_start, cur_end, core_count
+            text = "".join(cur_chars).strip()
+            if text and any((not c.isspace()) and (c not in PUNCT) for c in text):
+                start_ms = int(cur_start if cur_start is not None else sentence_start)
+                end_ms = int(cur_end if cur_end is not None else start_ms)
+                if end_ms <= start_ms:
+                    end_ms = start_ms + 300
+                clauses.append({"start_ms": start_ms, "end_ms": end_ms, "text": text})
+            cur_chars = []
+            cur_start = None
+            cur_end = None
+            core_count = 0
+
+        for i, (ch, st, en) in enumerate(mapped):
+            if ch.isspace():
+                prev = cur_chars[-1] if cur_chars else ""
+                nxt = mapped[i + 1][0] if i + 1 < len(mapped) else ""
+                if prev.isascii() and prev.isalnum() and nxt.isascii() and nxt.isalnum():
+                    cur_chars.append(" ")
+                continue
+            cur_chars.append(ch)
+            if ch not in PUNCT:
+                core_count += 1
+                if cur_start is None:
+                    cur_start = st
+            if cur_start is None:
+                cur_start = st
+            if en > (cur_end or 0):
+                cur_end = en
+            is_break = ch in _CLAUSE_BREAK or (
+                ch == "." and (i + 1 >= len(mapped) or mapped[i + 1][0].isspace())
+            )
+            if is_break or core_count >= 30:
+                flush()
+        flush()
+    return clauses
+
+
+def merge_speaker_sentences(clauses, labels):
+    """按说话人标签合并细片段：不跨说话人断句，输出带 speaker 字段的句子列表。"""
+    sentences = []
+    parts = []
+    cur_speaker = None
+
+    def flush():
+        nonlocal parts, cur_speaker
+        if not parts:
+            return
+        text = "".join(p["text"] for p in parts).strip()
+        if text:
+            start_ms = int(parts[0]["start_ms"])
+            end_ms = int(max(p["end_ms"] for p in parts))
+            if end_ms <= start_ms:
+                end_ms = start_ms + 300
+            item = {
+                "index": len(sentences) + 1,
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "text": text,
+            }
+            if cur_speaker is not None:
+                item["speaker"] = "说话人%d" % (int(cur_speaker) + 1)
+            sentences.append(item)
+        parts = []
+        cur_speaker = None
+
+    for clause, label in zip(clauses, labels):
+        spk = int(label)
+        if parts:
+            gap = int(clause["start_ms"]) - int(max(p["end_ms"] for p in parts))
+            if spk != cur_speaker or gap > config.SENTENCE_GAP_MS:
+                flush()
+        if not parts:
+            cur_speaker = spk
+        parts.append(clause)
+        text_now = "".join(p["text"] for p in parts)
+        tail = (clause["text"] or "")[-1:]
+        ends_sentence = tail in SENT_END or tail == "."
+        too_long = len(text_now) >= config.SENTENCE_MAX_CHARS * 2
+        soft_limit = tail in SOFT_BREAK and len(text_now) >= config.SENTENCE_MAX_CHARS
+        if ends_sentence or too_long or soft_limit:
+            flush()
+    flush()
+    return sentences
+
+
 def _fmt_srt_time(ms: int) -> str:
     ms = max(int(ms), 0)
     h, rem = divmod(ms, 3600_000)
@@ -178,9 +332,37 @@ def to_srt(result: dict) -> str:
 
 def to_txt(result: dict) -> str:
     sentences = result.get("sentences", [])
-    if sentences:
+    if not sentences:
+        return (result.get("text") or "") + "\n"
+    if not any(s.get("speaker") for s in sentences):
+        # 旧任务或未启用说话人分离：保持原有纯文本格式
         return "\n".join(s["text"] for s in sentences) + "\n"
-    return (result.get("text") or "") + "\n"
+
+    lines = []
+    cur_speaker = None
+    buf = []
+
+    def flush():
+        nonlocal cur_speaker, buf
+        if not buf:
+            return
+        text = "".join(buf)
+        if cur_speaker:
+            lines.append(f"{cur_speaker}：{text}")
+        else:
+            lines.append(text)
+        cur_speaker = None
+        buf = []
+
+    for s in sentences:
+        speaker = s.get("speaker") or ""
+        if buf and speaker != cur_speaker:
+            flush()
+        if not buf:
+            cur_speaker = speaker
+        buf.append(s.get("text") or "")
+    flush()
+    return "\n".join(lines) + "\n"
 
 
 def safe_filename(name: str) -> str:
