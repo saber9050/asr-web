@@ -34,19 +34,24 @@ SPK_MODEL_DIR = os.getenv("SPK_MODEL_DIR", "/workspace/models/campplus")
 VAD_MODEL_DIR = os.getenv("VAD_MODEL_DIR", "/workspace/models/fsmn_vad")
 SPK_MAX_SEGMENTS = 5000
 SPK_MIN_DURATION_MS = 100
-# 声纹分析窗口：2.5 秒窗 / 1.25 秒移，在语音段上滑动
-SPK_WINDOW_SECONDS = 2.5
-SPK_WINDOW_SHIFT_SECONDS = 1.25
+# 声纹分析窗口：2.25 秒窗 / 1.125 秒移，在语音段上滑动（实测调优默认值）
+SPK_WINDOW_SECONDS = float(os.getenv("SPK_WINDOW_SECONDS", "2.25"))
+SPK_WINDOW_SHIFT_SECONDS = float(os.getenv("SPK_WINDOW_SHIFT_SECONDS", "1.125"))
 SPK_MIN_TAIL_SECONDS = 0.8
 # 语音切分：优先用 FSMN-VAD 模型；模型不可用时退回能量 VAD（RMS 阈值）
 SPK_VAD_CHUNK_SECONDS = 300
-SPK_SPEECH_THRESHOLD = 0.012
-SPK_MIN_SILENCE_SECONDS = 0.35
-SPK_MIN_SPEECH_SECONDS = 0.4
-# 最小话轮时长：短于该值的孤立说话人片段并入相邻更长的话轮
-SPK_MIN_TURN_MS = 1200
+SPK_SPEECH_THRESHOLD = float(os.getenv("SPK_SPEECH_THRESHOLD", "0.012"))
+SPK_MIN_SILENCE_SECONDS = float(os.getenv("SPK_MIN_SILENCE_SECONDS", "0.35"))
+SPK_MIN_SPEECH_SECONDS = float(os.getenv("SPK_MIN_SPEECH_SECONDS", "0.4"))
+# 最小话轮时长：短于该值的短话轮并入相邻更长的话轮（0 表示关闭该步平滑）
+SPK_MIN_TURN_MS = int(os.getenv("SPK_MIN_TURN_MS", "400"))
+# 夹在相同说话人之间的孤立短片段合并时长（0 表示关闭该步平滑）
+SPK_ISOLATED_MS = int(os.getenv("SPK_ISOLATED_MS", "600"))
 # 自动聚类后，质心余弦相似度高于该阈值的簇视为同一说话人被拆开，重新合并
-SPK_MERGE_COS = 0.65
+SPK_MERGE_COS = float(os.getenv("SPK_MERGE_COS", "0.65"))
+# 轮廓系数校正人数时的简约惩罚：多分一人必须带来超过该值的提升
+SPK_AUTO_MARGIN = float(os.getenv("SPK_AUTO_MARGIN", "0.03"))
+SPK_MAX_SPEAKERS = int(os.getenv("SPK_MAX_SPEAKERS", "6"))
 
 _state = {"ready": False, "error": None, "loading": True}
 _spk_state = {"ready": False, "error": None, "loading": True}
@@ -242,7 +247,7 @@ def _select_auto_k(x, current_labels):
     if n > 600:
         rng = np.random.RandomState(0)
         points = x[np.sort(rng.choice(n, 600, replace=False))]
-    max_k = min(6, len(points) - 1)
+    max_k = min(max(SPK_MAX_SPEAKERS, 2), len(points) - 1)
     scores = {}
     for k in range(2, max_k + 1):
         try:
@@ -258,9 +263,9 @@ def _select_auto_k(x, current_labels):
     if not scores:
         return None
     best = max(scores.values())
-    # 简约惩罚 0.03：多分出一个说话人必须带来明显的轮廓系数提升
+    # 简约惩罚：多分出一个说话人必须带来明显的轮廓系数提升
     for k in sorted(scores):
-        if scores[k] >= best - 0.03:
+        if scores[k] >= best - SPK_AUTO_MARGIN:
             return k
     return None
 
@@ -401,40 +406,42 @@ def _smooth_clause_labels(labels, parsed):
     if len(labels) <= 1:
         return labels
     # 1) 夹在左右同一说话人之间、且不足最小时长的孤立片段
-    changed = True
-    while changed:
-        changed = False
-        for i in range(1, len(labels) - 1):
-            if labels[i] != labels[i - 1] and labels[i - 1] == labels[i + 1]:
-                if parsed[i][1] - parsed[i][0] <= SPK_MIN_TURN_MS:
-                    labels[i] = labels[i - 1]
-                    changed = True
+    if SPK_ISOLATED_MS > 0:
+        changed = True
+        while changed:
+            changed = False
+            for i in range(1, len(labels) - 1):
+                if labels[i] != labels[i - 1] and labels[i - 1] == labels[i + 1]:
+                    if parsed[i][1] - parsed[i][0] <= SPK_ISOLATED_MS:
+                        labels[i] = labels[i - 1]
+                        changed = True
     # 2) 短话轮并入相邻更长的话轮
-    for _ in range(len(labels)):
-        runs = []
-        i = 0
-        while i < len(labels):
-            j = i
-            while j + 1 < len(labels) and labels[j + 1] == labels[i]:
-                j += 1
-            runs.append((i, j, parsed[j][1] - parsed[i][0], labels[i]))
-            i = j + 1
-        if len(runs) <= 1:
-            break
-        short = [(idx, run) for idx, run in enumerate(runs) if run[2] < SPK_MIN_TURN_MS]
-        if not short:
-            break
-        idx, run = min(short, key=lambda item: item[1][2])
-        candidates = []
-        if idx > 0:
-            candidates.append((runs[idx - 1][2], runs[idx - 1][3]))
-        if idx + 1 < len(runs):
-            candidates.append((runs[idx + 1][2], runs[idx + 1][3]))
-        if not candidates:
-            break
-        target = max(candidates, key=lambda item: item[0])[1]
-        for k in range(run[0], run[1] + 1):
-            labels[k] = target
+    if SPK_MIN_TURN_MS > 0:
+        for _ in range(len(labels)):
+            runs = []
+            i = 0
+            while i < len(labels):
+                j = i
+                while j + 1 < len(labels) and labels[j + 1] == labels[i]:
+                    j += 1
+                runs.append((i, j, parsed[j][1] - parsed[i][0], labels[i]))
+                i = j + 1
+            if len(runs) <= 1:
+                break
+            short = [(idx, run) for idx, run in enumerate(runs) if run[2] < SPK_MIN_TURN_MS]
+            if not short:
+                break
+            idx, run = min(short, key=lambda item: item[1][2])
+            candidates = []
+            if idx > 0:
+                candidates.append((runs[idx - 1][2], runs[idx - 1][3]))
+            if idx + 1 < len(runs):
+                candidates.append((runs[idx + 1][2], runs[idx + 1][3]))
+            if not candidates:
+                break
+            target = max(candidates, key=lambda item: item[0])[1]
+            for k in range(run[0], run[1] + 1):
+                labels[k] = target
     return labels
 
 

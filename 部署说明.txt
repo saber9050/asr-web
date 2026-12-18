@@ -152,6 +152,10 @@
   SENTENCE_MAX_CHARS   单句最大字数，默认 40
   SPEAKER_COUNT        说话人数，默认 0 自动估计；设为 2 等数字则强制按该人数聚类
   SPK_TIMEOUT          说话人分离请求超时秒数，默认 1800（长音频按总时长估算）
+  SPK_WINDOW_SECONDS / SPK_WINDOW_SHIFT_SECONDS  声纹分析窗/步长（秒），默认 2.25 / 1.125
+  SPK_MIN_TURN_MS / SPK_ISOLATED_MS  短话轮平滑阈值（毫秒），默认 400 / 600，0 关闭
+  SPK_MERGE_COS / SPK_AUTO_MARGIN   自动聚类合并阈值 / 人数简约惩罚，默认 0.65 / 0.03
+  SPK_MIN_SILENCE_SECONDS / SPK_MIN_SPEECH_SECONDS  VAD 停顿合并/最短语音段（秒），默认 0.35 / 0.4
   MODEL_DIR            融合 ASR 模型目录，默认带逐字时间戳
   VAD_DIR              VAD 模型目录
   PUNC_MODEL_DIR       Python 标点模型目录，默认 /workspace/models/punc_pt

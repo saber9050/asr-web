@@ -3,6 +3,7 @@ asr-web-image.tar
 models/
 data/
 logs/
+docs/
 venv/
 .venv/
 .uploads/

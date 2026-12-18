@@ -134,6 +134,10 @@ sudo ./deploy.sh
 | `SENTENCE_GAP_MS` / `SENTENCE_MAX_CHARS` | `1200` / `40` | 断句静音阈值 / 单句最大字数 |
 | `SPEAKER_COUNT` | `0` | 说话人数：0 自动估计；>0 强制按指定人数聚类 |
 | `SPK_TIMEOUT` | `1800` | 说话人分离请求超时秒数（长音频按总时长估算） |
+| `SPK_WINDOW_SECONDS` / `SPK_WINDOW_SHIFT_SECONDS` | `2.25` / `1.125` | 声纹分析窗长度 / 滑动步长（秒） |
+| `SPK_MIN_TURN_MS` / `SPK_ISOLATED_MS` | `400` / `600` | 短话轮并入相邻话轮 / 孤立短片段合并阈值（毫秒，0 关闭该步） |
+| `SPK_MERGE_COS` / `SPK_AUTO_MARGIN` | `0.65` / `0.03` | 自动聚类质心合并阈值 / 人数选择简约惩罚 |
+| `SPK_MIN_SILENCE_SECONDS` / `SPK_MIN_SPEECH_SECONDS` | `0.35` / `0.4` | VAD 语音段合并停顿阈值 / 最短语音段（秒） |
 
 ## 接口摘要
 
