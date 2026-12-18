@@ -27,7 +27,7 @@ RUN python3 -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir -i ${PIP_INDEX_URL} \
       fastapi uvicorn python-multipart websockets==12.0
 
-# 模型不打进镜像：部署时把 models（damo / punc_pt / campplus）挂载到 /workspace/models
+# 模型不打进镜像：部署时把 models（damo / punc_pt / campplus / fsmn_vad）挂载到 /workspace/models
 # 好处：镜像更小、换模型不用重建、构建无需联网
 VOLUME ["/workspace/models"]
 

@@ -151,11 +151,13 @@
   SENTENCE_GAP_MS      断句静音阈值，默认 1200 毫秒
   SENTENCE_MAX_CHARS   单句最大字数，默认 40
   SPEAKER_COUNT        说话人数，默认 0 自动估计；设为 2 等数字则强制按该人数聚类
-  SPK_TIMEOUT          说话人分离请求超时秒数，默认 1800（长音频按总时长估算）
+  SPK_TIMEOUT          说话人分离请求超时秒数，固定上限，默认 1800
   SPK_WINDOW_SECONDS / SPK_WINDOW_SHIFT_SECONDS  声纹分析窗/步长（秒），默认 2.25 / 1.125
   SPK_MIN_TURN_MS / SPK_ISOLATED_MS  短话轮平滑阈值（毫秒），默认 400 / 600，0 关闭
   SPK_MERGE_COS / SPK_AUTO_MARGIN   自动聚类合并阈值 / 人数简约惩罚，默认 0.65 / 0.03
   SPK_MIN_SILENCE_SECONDS / SPK_MIN_SPEECH_SECONDS  VAD 停顿合并/最短语音段（秒），默认 0.35 / 0.4
+  SPK_MAX_SPEAKERS     自动人数估计的校正搜索上界，默认 6（非硬上限）
+  SPK_SPEECH_THRESHOLD 能量 VAD 回退的语音判定 RMS 阈值，默认 0.012（仅 FSMN-VAD 不可用时生效）
   MODEL_DIR            融合 ASR 模型目录，默认带逐字时间戳
   VAD_DIR              VAD 模型目录
   PUNC_MODEL_DIR       Python 标点模型目录，默认 /workspace/models/punc_pt
@@ -236,10 +238,11 @@
  10) 说话人区分怎么用 / 导出文件有什么不同 / 不准确怎么办
      转写完成后会自动区分说话人，页面分句前显示「说话人1 / 说话人2 …」（按首次开口顺序编号）。
      导出的 TXT 按话轮合并，每行前缀类似「说话人1：……」；SRT 仍是纯字幕（不带说话人前缀），
-     但分句会比旧版本更细，避免一句话跨多个人。旧任务（无说话人标签）TXT 保持原格式。
+     说话人交替处会断句，避免一句话跨多个说话人。旧任务（无说话人标签）TXT 保持原格式。
      本功能使用 FSMN-VAD 切分语音（模型不可用时自动退回能量 VAD）、CAM++ 声纹模型做匿名分组，
-     并把短于 1.2 秒的孤立话轮并入相邻话轮；不是识别真实姓名，重叠说话、音色相近或人数较多时
-     仍可能出现错分。若自动估计人数不准，可在启动时指定人数：
+     并做时域平滑：短于 0.4 秒的话轮并入相邻较长话轮，夹在同一说话人之间 0.6 秒内的孤立片段
+     并回同侧（阈值经 SPK_MIN_TURN_MS / SPK_ISOLATED_MS 调整，置 0 关闭）；不是识别真实姓名，
+     重叠说话、音色相近或人数较多时仍可能出现错分。若自动估计人数不准，可在启动时指定人数：
        SPEAKER_COUNT=2 sudo -E ./deploy.sh
      说话人模型缺失或服务异常时不会导致任务失败，只是结果不带说话人标签并写入错误日志（[spk]）。
 

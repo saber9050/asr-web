@@ -1,9 +1,10 @@
 """调用说话人分离接口的客户端。服务不可用时返回 None，由调用方降级为无标签。"""
 
 import json
+import urllib.error
 import urllib.request
 
-from . import config
+from . import config, errlog
 
 
 def available() -> bool:
@@ -38,6 +39,22 @@ def diarize(wav_path: str, segments, num_speakers: int = 0):
         labels = data.get("speakers")
         if isinstance(labels, list) and len(labels) == len(segments):
             return [int(x) for x in labels]
-    except Exception:  # noqa: BLE001
-        return None
+        errlog.log_error("spk", "说话人分离返回数据无效：标签数与短语数不一致")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:200]
+        except Exception:  # noqa: BLE001
+            pass
+        errlog.log_error(
+            "spk",
+            "说话人分离请求被拒绝（HTTP %s）：%s" % (exc.code, detail or exc.reason),
+            exc,
+        )
+    except Exception as exc:  # noqa: BLE001
+        errlog.log_error(
+            "spk",
+            "说话人分离请求失败：%s: %s" % (type(exc).__name__, exc),
+            exc,
+        )
     return None

@@ -278,7 +278,7 @@ def transcribe_wav(wav_path: str, wav_name: str, duration_ms: int, on_progress=N
         except Exception:  # noqa: BLE001 - 说话人分离失败一律降级，不影响转写
             labels = None
         if labels is None:
-            errlog.log_error("spk", "说话人分离不可用，本次结果不含说话人标签：%s" % wav_name)
+            errlog.log_error("spk", "说话人分离未生效（具体原因见 [spk] 错误日志），本次结果不含说话人标签：%s" % wav_name)
         elif len(labels) == len(clauses):
             sentences = subtitles.merge_speaker_sentences(clauses, labels)
             if sentences:
@@ -289,11 +289,11 @@ def transcribe_wav(wav_path: str, wav_name: str, duration_ms: int, on_progress=N
             else:
                 labels = None
         else:
-            errlog.log_error("spk", "说话人分离不可用，本次结果不含说话人标签：%s" % wav_name)
+            errlog.log_error("spk", "说话人分离返回长度不匹配，本次结果不含说话人标签：%s" % wav_name)
             labels = None
 
     if labels is None:
-        # 降级（说话人服务不可用）：保持与旧版本一致的粗分句结果
+        # 降级（说话人分离未生效）：保持与旧版本一致的粗分句结果
         for item, text in zip(coarse, punct_texts):
             if text:
                 item["text"] = text

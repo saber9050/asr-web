@@ -466,8 +466,13 @@ def _diarize(wav_path: str, segments, num_speakers: int = 0):
     if not isinstance(segments, list) or not segments:
         raise ValueError("segments 必须是非空数组")
 
+    if len(segments) > SPK_MAX_SEGMENTS:
+        raise ValueError(
+            "短语数量 %d 超过上限 %d，无法进行说话人分离" % (len(segments), SPK_MAX_SEGMENTS)
+        )
+
     parsed = []
-    for item in segments[:SPK_MAX_SEGMENTS]:
+    for item in segments:
         try:
             start_ms, end_ms = int(item[0]), int(item[1])
         except (TypeError, ValueError, IndexError) as exc:
@@ -497,7 +502,7 @@ def _diarize(wav_path: str, segments, num_speakers: int = 0):
     if not regions:
         raise ValueError("未找到可用于说话人分析的语音段")
 
-    # 在语音区间上生成 2.5s 窗 / 1.25s 移的分析窗
+    # 在语音区间上生成分析窗：窗长/步长由 SPK_WINDOW_SECONDS / SPK_WINDOW_SHIFT_SECONDS 控制（默认 2.25s / 1.125s）
     win_s = SPK_WINDOW_SECONDS
     shift_s = SPK_WINDOW_SHIFT_SECONDS
     windows = []
